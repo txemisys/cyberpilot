@@ -186,7 +186,14 @@ export function validateVerificationPayload(
         !claimIds.has(decision.claimId) || !ident(decision.reviewerId) ||
         !iso(decision.at) || !maxText(decision.explanation) ||
         !Array.isArray(decision.evidenceIds) ||
-        decision.evidenceIds.some(id => !evidIds.has(id)) ||
+        decision.evidenceIds.some(id => !evidIds.has(id) ||
+          payload.evidence.find(e => e.id === id)?.claimId !==
+            decision.claimId) ||
+        decision.reviewerId === payload.claims.find(c =>
+          c.id === decision.claimId)?.responsibleActorId ||
+        decision.reviewerId === payload.claims.find(c =>
+          c.id === decision.claimId)?.proposedBy ||
+        decision.actorAndReviewerSeparated !== true ||
         !["ACCEPT_LOCAL", "ACCEPT_PROVIDER_RECEIPT", "REJECT",
           "REQUEST_MORE"].includes(decision.decision))
       errors.push("PROOF_DECISION_INVALID");
@@ -200,15 +207,30 @@ export function validateVerificationPayload(
         claim.decisionIds.some(id =>
           payload.decisions.find(d => d.id === id)?.claimId !== claim.id))
       errors.push("PROOF_RELATION_INVALID");
+    const latest = payload.decisions.find(d =>
+      d.id === claim.decisionIds.at(-1));
     if (claim.status === "RECEIPT_REVIEWED_INTERNAL") {
-      const latest = payload.decisions.find(d =>
-        d.id === claim.decisionIds.at(-1));
+      const matchingReceipt = latest?.evidenceIds.some(id => {
+        const evidence = payload.evidence.find(e => e.id === id);
+        return evidence?.claimId === claim.id &&
+          evidence.source === "PROVIDER_RECEIPT_REFERENCE" &&
+          evidence.provider === claim.externalProvider &&
+          evidence.providerOperationId === claim.sourceOperationId &&
+          evidence.sourceTenantId !== null &&
+          evidence.targetFingerprint === claim.targetFingerprint;
+      });
       if (!latest || latest.decision !== "ACCEPT_PROVIDER_RECEIPT" ||
           !latest.independenceChecked || !latest.scopeChecked ||
           !latest.providerReceiptAuthenticated ||
-          !latest.actorAndReviewerSeparated)
+          !latest.actorAndReviewerSeparated || !matchingReceipt)
         errors.push("PROOF_PROVIDER_STATUS_UNSUPPORTED");
     }
+    if (claim.status === "VERIFIED_INTERNAL" &&
+        latest?.decision !== "ACCEPT_LOCAL")
+      errors.push("PROOF_INTERNAL_REVIEW_UNSUPPORTED");
+    if (claim.status === "REJECTED" &&
+        latest?.decision !== "REJECT")
+      errors.push("PROOF_REJECTION_UNSUPPORTED");
   }
   const computed = recompute(payload);
   if (computed.pendingReview !== payload.pendingReview ||
