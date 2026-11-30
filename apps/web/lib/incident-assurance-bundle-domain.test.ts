@@ -111,6 +111,11 @@ describe("7A privacy-scoped incident assurance manifests", () => {
     expect(verifyAssuranceManifest({
       ...manifest, merkleRoot: "c".repeat(64),
     })).toContain("ASSURANCE_MANIFEST_MERKLE_INVALID");
+    expect(verifyAssuranceManifest({
+      ...manifest, merkleNodes: [{
+        index: 0, hash: "e".repeat(64), sourceIds: ["0"], height: 0,
+      }],
+    })).toContain("ASSURANCE_MANIFEST_MERKLE_INVALID");
     expect(() => exportAssuranceManifestCSV({
       ...manifest, digest: "d".repeat(64),
     })).toThrow("ASSURANCE_EXPORT_INVALID");
