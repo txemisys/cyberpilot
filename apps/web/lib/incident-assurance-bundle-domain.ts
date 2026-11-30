@@ -379,7 +379,8 @@ export function buildAssuranceManifest(
   const gapsComplete = gaps.length === allGaps.length;
   const overallIntegrity: AssuranceIntegrity =
     args.operations.health === "BLOCKED" ? "CONFLICT" :
-    args.inventoryComplete && gapsComplete ?
+    args.inventoryComplete && gapsComplete &&
+      missingSourceFamilies.length === 0 ?
       "CONSISTENT_LOCAL" : "SOURCE_INCOMPLETE";
   const base = {
     schema: "cyberpilot.incident.assurance.bundle.v1" as const,
