@@ -363,8 +363,13 @@ export function buildAssuranceManifest(
     x.snapshot, x.events, args.policy));
   const events = sorted.flatMap(x => eventProjection(
     x.snapshot, x.events, args.policy));
-  const allGaps = gapsFromInputs(
+  const originalGaps = gapsFromInputs(
     sources, args.operations, args.inventoryComplete);
+  const allGaps = args.policy.privacy === "PSEUDONYMIZED" ?
+    originalGaps.map(g => ({
+      ...g, sourceId: g.sourceId === null ? null :
+        obfuscated(g.sourceId, args.organizationId),
+    })) : originalGaps;
   const gaps = allGaps.slice(0, args.policy.maxGaps);
   const tree = buildAssuranceMerkleTree(sources.map(s =>
     assuranceHash([s.recordDigest, s.tipEventDigest,
