@@ -261,13 +261,15 @@ function workForProof(
       "EVIDENCE_SUBMITTED"].includes(claim.status),
   }));
 }
-function extractWork(record: CoordinationEnvelope<unknown>) {
+function extractWork(
+  record: CoordinationEnvelope<unknown>,
+): OperationsWork[] {
   switch (record.kind) {
     case "INVESTIGATION": return workForInvestigation(record);
     case "CORRELATION": return workForCorrelation(record);
     case "SHIFT": return workForShift(record);
     case "VERIFICATION": return workForProof(record);
-    default: fail("OPERATIONS_KIND_UNKNOWN");
+    default: return fail("OPERATIONS_KIND_UNKNOWN");
   }
 }
 function warning(args: {
