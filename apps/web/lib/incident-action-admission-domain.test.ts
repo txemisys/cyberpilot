@@ -20,6 +20,9 @@ function fixture(): { intent: ActionIntent; context: AdmissionContext } {
     incidentRevision: 3, incidentDigest: hash, incidentOrganizationId: org,
     incidentId, policy: defaultAdmissionPolicy(org), evaluatedAt: now,
     usedRequestIds: [],
+    verifiedApproverMemberships: [{ organizationId: org,
+      userId: "reviewer-admission-test", role: "REVIEWER", enabled: true,
+      privileges: ["REMEDIATION_APPROVE"], membershipRevision: 1 }],
     approvals: [{
       approvalId: "approval-admission-test", organizationId: org, incidentId,
       requestId: intent.requestId, action: intent.action, targetFingerprint: target,
