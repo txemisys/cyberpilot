@@ -52,18 +52,19 @@ export async function mutatePersistedProofRegister(
   const history = await readCoordination<VerificationPayload>(
     actor, input.recordId, "VERIFICATION");
   await checkIncidentMembership(actor, history.snapshot.incidentId);
-  if (input.action.kind === "REVIEW") {
+  const action = input.action;
+  if (action.kind === "REVIEW") {
     const claim = history.snapshot.payload.claims.find(c =>
-      c.id === input.action.claimId);
-    if (!claim) fail("PROOF_CLAIM_NOT_FOUND");
+      c.id === action.claimId);
+    if (!claim) return fail("PROOF_CLAIM_NOT_FOUND");
     // The reviewer and the proposing/executing actor must differ.
     if ([claim.responsibleActorId, claim.proposedBy].includes(actor.userId))
       fail("PROOF_SELF_REVIEW_FORBIDDEN");
     // A reviewer cannot just assert provider evidence: all referenced
     // receipts must have scoped provenance metadata and match this claim.
-    if (input.action.decision === "ACCEPT_PROVIDER_RECEIPT") {
+    if (action.decision === "ACCEPT_PROVIDER_RECEIPT") {
       const referenced = history.snapshot.payload.evidence.filter(e =>
-        input.action.evidenceIds.includes(e.id) &&
+        action.evidenceIds.includes(e.id) &&
         e.claimId === claim.id);
       if (!referenced.some(e =>
           e.source === "PROVIDER_RECEIPT_REFERENCE" &&
