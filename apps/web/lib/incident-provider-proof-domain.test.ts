@@ -134,7 +134,7 @@ describe("6Y persisted provider proof review", () => {
       providerReceiptAuthenticated: true,
     }, r.revision, reviewer);
     expect(reviewed.payload.claims[0]?.status)
-      .toBe("VERIFIED_PROVIDER_RECEIPT");
+      .toBe("RECEIPT_REVIEWED_INTERNAL");
     expect(reviewed.payload.claims[0]?.providerActionExecutedByCyberPilot)
       .toBe(false);
     expect(reviewed.payload.providerReceiptsReviewed).toBe(1);
@@ -153,7 +153,7 @@ describe("6Y persisted provider proof review", () => {
       ...evidence, reference: "password=credential",
     })).toThrow("PROOF_EVIDENCE_INPUT_INVALID");
     const forged = structuredClone(ready().payload);
-    forged.claims[0]!.status = "VERIFIED_PROVIDER_RECEIPT";
+    forged.claims[0]!.status = "RECEIPT_REVIEWED_INTERNAL";
     expect(validateVerificationPayload(forged)).toContain(
       "PROOF_PROVIDER_STATUS_UNSUPPORTED");
   });
