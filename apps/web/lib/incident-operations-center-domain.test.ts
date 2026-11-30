@@ -125,7 +125,7 @@ describe("6Z unified incident command center", () => {
     }).every(x => x.priority === "P0")).toBe(true);
     expect(operationsWorkQueue(center, {
       kind: ["INVESTIGATION"], assigned: false,
-    }).toHaveLength(1);
+    })).toHaveLength(1);
     expect(operationsRoleLoad(center)).toHaveLength(3);
     expect(operationsRoleLoad(center).find(x => x.role === "ADMIN")
       ?.evidenceDebt).toBe(1);
