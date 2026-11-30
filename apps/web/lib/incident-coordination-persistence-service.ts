@@ -1,4 +1,5 @@
 import { db, type Prisma } from "@cyberpilot/database";
+import { assertCoordinationAccess, assertCurrentCoordinationMembership } from "./incident-coordination-access";
 import type { IncidentActor } from "./incident-case-service";
 import {
   coordinationDigest, verifyCoordinationHistory, coordinationAuditExport,
@@ -90,6 +91,7 @@ export async function readCoordination<T>(
   kind: CoordinationKind,
 ) {
   await authorizeCoordination(actor);
+  assertCoordinationAccess(actor.role, kind, "READ");
   if (!id(recordId)) fail("COORDINATION_RECORD_ID_INVALID");
   const record = await db.incidentCoordinationRecord.findFirst({
     where: { id: recordId, organizationId: actor.organizationId, kind },
@@ -116,6 +118,7 @@ export async function createPersistedCoordination<T>(
   event: CoordinationReceipt,
 ) {
   await authorizeCoordination(actor, true);
+  assertCoordinationAccess(actor.role, snapshot.kind, "CREATE");
   if (snapshot.organizationId !== actor.organizationId ||
       snapshot.createdBy !== actor.userId || snapshot.revision !== 1 ||
       event.actorId !== actor.userId ||
@@ -123,6 +126,10 @@ export async function createPersistedCoordination<T>(
     fail("COORDINATION_CREATE_PROOF_INVALID");
   const incident = await checkIncidentMembership(actor, snapshot.incidentId);
   return db.$transaction(async tx => {
+    await assertCurrentCoordinationMembership(() => tx.membership.findFirst({
+      where: { organizationId: actor.organizationId, userId: actor.userId },
+      select: { role: true },
+    }), actor.role, snapshot.kind, "CREATE");
     const current = await tx.guidedIncidentCase.findFirst({
       where: { organizationId: actor.organizationId, id: snapshot.incidentId },
       select: { revision: true, snapshotDigest: true },
@@ -175,10 +182,22 @@ export async function mutatePersistedCoordination<T>(
       next.event.organizationId !== actor.organizationId ||
       next.event.recordId !== recordId)
     fail("COORDINATION_MUTATION_INVALID");
+  assertCoordinationAccess(actor.role, kind, next.event.operation);
+  if (next.event.operation === "CREATE" || next.event.operation === "READ" ||
+      next.event.operation === "EXPORT") fail("COORDINATION_MUTATION_DENIED");
+  if (next.snapshot.incidentId !== previous.snapshot.incidentId ||
+      next.snapshot.createdBy !== previous.snapshot.createdBy ||
+      next.snapshot.createdAt !== previous.snapshot.createdAt ||
+      verifyCoordinationHistory(next.snapshot, [...previous.events, next.event]).length)
+    fail("COORDINATION_MUTATION_HISTORY_INVALID");
   const duplicate = previous.events.find(x =>
     x.commandId === next.event.commandId);
   if (duplicate) fail("COORDINATION_COMMAND_REPLAY");
   return db.$transaction(async tx => {
+    await assertCurrentCoordinationMembership(() => tx.membership.findFirst({
+      where: { organizationId: actor.organizationId, userId: actor.userId },
+      select: { role: true },
+    }), actor.role, kind, next.event.operation);
     const incident = await tx.guidedIncidentCase.findFirst({
       where: { organizationId: actor.organizationId,
         id: previous.snapshot.incidentId },
@@ -208,6 +227,7 @@ export async function listCoordinationRecords(
   offset = 0, limit = 30,
 ) {
   await authorizeCoordination(actor);
+  assertCoordinationAccess(actor.role, kind, "READ");
   await checkIncidentMembership(actor, incidentId);
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000 ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
@@ -230,6 +250,8 @@ export async function listCoordinationRecords(
 export async function exportCoordinationAudit<T>(
   actor: IncidentActor, recordId: string, kind: CoordinationKind,
 ) {
+  await authorizeCoordination(actor);
+  assertCoordinationAccess(actor.role, kind, "EXPORT");
   const result = await readCoordination<T>(actor, recordId, kind);
   return coordinationAuditExport(result.snapshot, result.events);
 }
