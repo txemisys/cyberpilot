@@ -70,6 +70,7 @@ export type AdmissionContext = {
   incidentDigest: string; incidentOrganizationId: string;
   incidentId: string; policy: AdmissionPolicy;
   approvals: ActionApproval[]; evidence: AdmissionEvidence[];
+  verifiedApproverMemberships: IncidentMember[];
   usedRequestIds: string[]; evaluatedAt: string;
 };
 export type AdmissionDecision = {
@@ -202,6 +203,14 @@ export function validateAdmissionContext(c: AdmissionContext): string[] {
       !Array.isArray(c?.usedRequestIds) || c.usedRequestIds.length > 10000 ||
       !c.usedRequestIds.every(ident))
     errors.push("CONTEXT_LIMIT_INVALID");
+  if (!Array.isArray(c?.verifiedApproverMemberships) ||
+      c.verifiedApproverMemberships.length > 100 ||
+      c.verifiedApproverMemberships.some(m => !m || !ident(m.userId) ||
+        !ident(m.organizationId) || !roles.includes(m.role) ||
+        !Number.isSafeInteger(m.membershipRevision) ||
+        m.membershipRevision < 1 || typeof m.enabled !== "boolean" ||
+        !Array.isArray(m.privileges)))
+    errors.push("CONTEXT_APPROVER_MEMBERSHIPS_INVALID");
   if (c?.member !== null && (!c?.member ||
       !ident(c.member.userId) || !ident(c.member.organizationId) ||
       !roles.includes(c.member.role) ||
@@ -252,7 +261,12 @@ function eligibleApprovals(
         Date.parse(a.approvedAt) < lower ||
         Date.parse(a.approvedAt) > Date.parse(context.evaluatedAt) ||
         a.expiresAt < context.evaluatedAt ||
-        seen.has(a.approvalId) || actors.has(a.approvedBy)) return false;
+        seen.has(a.approvalId) || actors.has(a.approvedBy) ||
+        !context.verifiedApproverMemberships.some(m =>
+          m.userId === a.approvedBy && m.organizationId === intent.organizationId &&
+          m.enabled && m.privileges.includes("REMEDIATION_APPROVE") &&
+          context.policy.privilegesByRole[m.role].includes("REMEDIATION_APPROVE")))
+      return false;
     seen.add(a.approvalId); actors.add(a.approvedBy);
     return true;
   });
