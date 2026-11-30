@@ -17,7 +17,7 @@ export type ProofClaimKind =
   "RECIPIENT_BLOCKED" | "DELEGATION_REVOKED" | "OTHER";
 export type ProofStatus = "UNASSESSED" | "EVIDENCE_REQUESTED" |
   "EVIDENCE_SUBMITTED" | "REVIEW_REQUIRED" | "REJECTED" |
-  "VERIFIED_INTERNAL" | "VERIFIED_PROVIDER_RECEIPT" | "REOPENED";
+  "VERIFIED_INTERNAL" | "RECEIPT_REVIEWED_INTERNAL" | "REOPENED";
 export type ProofSource = "OPERATOR_NOTE" | "CYBERPILOT_AUDIT" |
   "PROVIDER_RECEIPT_REFERENCE" | "THIRD_PARTY_ATTESTATION";
 export type ProofStrength = "CLAIM_ONLY" | "LOCAL_CORROBORATION" |
@@ -96,7 +96,7 @@ const sources: ProofSource[] = [
 const statuses: ProofStatus[] = [
   "UNASSESSED", "EVIDENCE_REQUESTED", "EVIDENCE_SUBMITTED",
   "REVIEW_REQUIRED", "REJECTED", "VERIFIED_INTERNAL",
-  "VERIFIED_PROVIDER_RECEIPT", "REOPENED",
+  "RECEIPT_REVIEWED_INTERNAL", "REOPENED",
 ];
 const ident = (v: unknown): v is string =>
   typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{3,127}$/.test(v);
@@ -125,7 +125,7 @@ function recompute(payload: VerificationPayload): VerificationPayload {
     verifiedInternal: payload.claims.filter(c =>
       c.status === "VERIFIED_INTERNAL").length,
     providerReceiptsReviewed: payload.claims.filter(c =>
-      c.status === "VERIFIED_PROVIDER_RECEIPT").length,
+      c.status === "RECEIPT_REVIEWED_INTERNAL").length,
     rejected: payload.claims.filter(c => c.status === "REJECTED").length,
     providerWrites: 0, directProviderVerificationPerformed: false,
   };
@@ -200,7 +200,7 @@ export function validateVerificationPayload(
         claim.decisionIds.some(id =>
           payload.decisions.find(d => d.id === id)?.claimId !== claim.id))
       errors.push("PROOF_RELATION_INVALID");
-    if (claim.status === "VERIFIED_PROVIDER_RECEIPT") {
+    if (claim.status === "RECEIPT_REVIEWED_INTERNAL") {
       const latest = payload.decisions.find(d =>
         d.id === claim.decisionIds.at(-1));
       if (!latest || latest.decision !== "ACCEPT_PROVIDER_RECEIPT" ||
@@ -297,7 +297,7 @@ export function applyVerificationCommand(
     case "REQUEST_EVIDENCE": {
       const claim = claimById(payload, action.claimId);
       if (!maxText(action.reason) ||
-          ["VERIFIED_PROVIDER_RECEIPT"].includes(claim.status))
+          ["RECEIPT_REVIEWED_INTERNAL"].includes(claim.status))
         fail("PROOF_REQUEST_INVALID");
       claim.status = "EVIDENCE_REQUESTED";
       claim.revision++;
@@ -319,7 +319,7 @@ export function applyVerificationCommand(
           action.sourceTenantId !== null && !ident(action.sourceTenantId) ||
           action.targetFingerprint !== null && !sha(action.targetFingerprint))
         fail("PROOF_EVIDENCE_INPUT_INVALID");
-      if (claim.status === "VERIFIED_PROVIDER_RECEIPT")
+      if (claim.status === "RECEIPT_REVIEWED_INTERNAL")
         fail("PROOF_VERIFIED_IMMUTABLE_REOPEN_REQUIRED");
       if (action.targetFingerprint !== null &&
           action.targetFingerprint !== claim.targetFingerprint)
@@ -396,7 +396,7 @@ export function applyVerificationCommand(
       claim.decisionIds.push(action.decisionId);
       claim.lastReviewedAt = command.at;
       claim.status = action.decision === "ACCEPT_PROVIDER_RECEIPT" ?
-        "VERIFIED_PROVIDER_RECEIPT" :
+        "RECEIPT_REVIEWED_INTERNAL" :
         action.decision === "ACCEPT_LOCAL" ? "VERIFIED_INTERNAL" :
         action.decision === "REJECT" ? "REJECTED" :
         "EVIDENCE_REQUESTED";
@@ -409,7 +409,7 @@ export function applyVerificationCommand(
     case "REOPEN": {
       const claim = claimById(payload, action.claimId);
       if (!maxText(action.reason) ||
-          !["VERIFIED_INTERNAL", "VERIFIED_PROVIDER_RECEIPT",
+          !["VERIFIED_INTERNAL", "RECEIPT_REVIEWED_INTERNAL",
             "REJECTED"].includes(claim.status))
         fail("PROOF_REOPEN_INVALID");
       claim.status = "REOPENED"; claim.reopened++;
@@ -420,7 +420,7 @@ export function applyVerificationCommand(
     case "CLOSE_INTERNAL": {
       const claim = claimById(payload, action.claimId);
       if (!maxText(action.reason) ||
-          !["VERIFIED_INTERNAL", "VERIFIED_PROVIDER_RECEIPT",
+          !["VERIFIED_INTERNAL", "RECEIPT_REVIEWED_INTERNAL",
             "REJECTED"].includes(claim.status))
         fail("PROOF_CLOSE_INVALID");
       claim.closedAt = command.at;
@@ -477,7 +477,7 @@ export function verificationProofMatrix(
       externalReferences: evid.filter(e =>
         e.source === "PROVIDER_RECEIPT_REFERENCE").length,
       receiptReviewed: !!independent &&
-        claim.status === "VERIFIED_PROVIDER_RECEIPT",
+        claim.status === "RECEIPT_REVIEWED_INTERNAL",
       providerApiQueriedByThisModule: false,
       proofLimitation: independent ?
         "Reviewer attested receipt authenticity; provider not queried" :
@@ -491,7 +491,7 @@ export function verificationOutstandingRequests(
   if (validateVerificationPayload(snapshot.payload).length)
     fail("PROOF_REQUESTS_CORRUPT");
   return snapshot.payload.claims.filter(c =>
-    !c.closedAt && !["VERIFIED_PROVIDER_RECEIPT"].includes(c.status))
+    !c.closedAt && !["RECEIPT_REVIEWED_INTERNAL"].includes(c.status))
     .map(c => ({
       claimId: c.id, requiredSource:
         c.externalProvider ? "PROVIDER_RECEIPT_REFERENCE" as const :
