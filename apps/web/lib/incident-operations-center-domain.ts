@@ -255,7 +255,7 @@ function workForProof(
     record, id: claim.id, sourceId: claim.id,
     priority: priorityFrom(claim.risk), state: claim.status,
     title: "Verificar acción declarada " + claim.kind,
-    role: "AUDITOR", assignee: null,
+    role: "ADMIN", assignee: null,
     debt: claim.evidenceIds.length ? 0 : 1,
     review: ["REVIEW_REQUIRED", "EVIDENCE_REQUESTED",
       "EVIDENCE_SUBMITTED"].includes(claim.status),
@@ -328,7 +328,7 @@ function workWarnings(work: OperationsWork[]): OperationsWarning[] {
       out.push(warning({
         code: "RECEIPT_UNCONFIRMED", kind: item.kind,
         recordId: item.recordId, sourceId: item.sourceId,
-        priority: item.priority, role: "AUDITOR",
+        priority: item.priority, role: "ADMIN",
         description: "Independent provider receipt has not been reviewed",
       }));
     }
