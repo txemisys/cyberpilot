@@ -322,7 +322,7 @@ function workWarnings(work: OperationsWork[]): OperationsWarning[] {
       }));
     }
     if (item.kind === "VERIFICATION" &&
-        item.state !== "VERIFIED_PROVIDER_RECEIPT") {
+        item.state !== "RECEIPT_REVIEWED_INTERNAL") {
       out.push(warning({
         code: "RECEIPT_UNCONFIRMED", kind: item.kind,
         recordId: item.recordId, sourceId: item.sourceId,
@@ -349,7 +349,7 @@ function aggregate(
   const completed = (w: OperationsWork) => [
     "REVIEWED_INTERNAL", "ACCEPTED_INTERNAL", "CLOSED_INTERNAL",
     "SUPPORTED_INTERNAL", "REJECTED_INTERNAL", "VERIFIED_INTERNAL",
-    "VERIFIED_PROVIDER_RECEIPT",
+    "RECEIPT_REVIEWED_INTERNAL",
   ].includes(w.state);
   const incomplete = work.filter(w => !completed(w));
   const latest = records.map(r => r.updatedAt).sort().at(-1) ?? null;
@@ -365,7 +365,7 @@ function aggregate(
     missingEvidence: work.reduce((sum, w) => sum + w.evidenceDebt, 0),
     unverifiedProviderClaims: work.filter(w =>
       w.kind === "VERIFICATION" &&
-      w.state !== "VERIFIED_PROVIDER_RECEIPT").length,
+      w.state !== "RECEIPT_REVIEWED_INTERNAL").length,
     activeOwners: owners.size,
     unassignedWork: incomplete.filter(w => !w.assigneeId).length,
     recordsByKind: Object.fromEntries(kinds.map(k =>
@@ -591,7 +591,7 @@ export function operationsWorkQueue(
     (!filters.onlyReview || w.needsReview) &&
     (filters.includeCompleted ||
       !["REVIEWED_INTERNAL", "ACCEPTED_INTERNAL",
-        "VERIFIED_INTERNAL", "VERIFIED_PROVIDER_RECEIPT"].includes(w.state)))
+        "VERIFIED_INTERNAL", "RECEIPT_REVIEWED_INTERNAL"].includes(w.state)))
     .slice(0, filters.limit ?? 100);
 }
 export function operationsRoleLoad(
