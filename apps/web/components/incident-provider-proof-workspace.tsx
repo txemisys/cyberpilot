@@ -313,7 +313,7 @@ export function IncidentProviderProofWorkspace({ slug, canWrite }: {
             })}>Guardar decisión interna del revisor</button>
           <button type="button" disabled={pending ||
             !["REJECTED", "VERIFIED_INTERNAL",
-              "VERIFIED_PROVIDER_RECEIPT"].includes(chosen.status)}
+              "RECEIPT_REVIEWED_INTERNAL"].includes(chosen.status)}
             onClick={() => mutate({ kind: "REOPEN",
               claimId: chosen.id, reason: reason || "Revisión adicional" })}>
             Reabrir para nueva revisión</button>
