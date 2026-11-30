@@ -143,7 +143,10 @@ export function validateVerificationPayload(
       payload.claims.length > 200 || payload.evidence.length > 1000 ||
       payload.decisions.length > 1500)
     return [...errors, "PROOF_BOUNDS_INVALID"];
-  if (JSON.stringify(payload.policy) !== JSON.stringify(emptyPolicy) ||
+  if (!payload.policy ||
+      Object.entries(emptyPolicy).some(([key, value]) =>
+        (payload.policy as unknown as Record<string, unknown>)[key] !== value) ||
+      Object.keys(payload.policy).length !== Object.keys(emptyPolicy).length ||
       payload.providerWrites !== 0 ||
       payload.directProviderVerificationPerformed !== false)
     errors.push("PROOF_POLICY_UNSAFE");
