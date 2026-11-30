@@ -100,7 +100,7 @@ test("provider proof register, unified operations and unsigned assurance export"
     })).toBeVisible({ timeout: 30000 });
     await expect(page.getByText(
       "Firma digital:", { exact: false,
-    })).toContainText("no disponible");
+    }).locator("..")).toContainText("no disponible");
     await expect(page.getByText(
       "Raíz Merkle:", { exact: false,
     })).toBeVisible();
