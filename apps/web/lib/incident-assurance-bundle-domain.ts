@@ -443,6 +443,8 @@ export function verifyAssuranceManifest(
     assuranceHash([s.recordDigest, s.tipEventDigest,
       s.eventInventoryDigest])));
   if (tree.root !== manifest.merkleRoot ||
+      !Array.isArray(manifest.merkleNodes) ||
+      assuranceHash(tree.nodes) !== assuranceHash(manifest.merkleNodes) ||
       manifest.auditTrailDigest !== assuranceHash(manifest.events))
     errors.push("ASSURANCE_MANIFEST_MERKLE_INVALID");
   if (!sha(manifest.digest) ||
