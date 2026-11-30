@@ -248,7 +248,8 @@ export function admissionAuditSummary(
   const actorIds = new Set<string>();
   for (const entry of ledger.entries) {
     const decision = byRequest.get(entry.requestId);
-    if (!decision || decision.digest !== entry.decisionDigest ||
+    if (!decision) throw new Error("ADMISSION_AUDIT_SUMMARY_MISSING_DECISION");
+    if (decision.digest !== entry.decisionDigest ||
         decision.actorId !== entry.actorId ||
         decision.outcome !== entry.outcome ||
         decision.policyRevision !== entry.policyRevision ||
