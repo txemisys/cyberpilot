@@ -65,3 +65,13 @@ Actualizado: 2026-11-23. Fuente técnica de partida: `docs/deployment-readiness.
 ## Criterios para reordenar
 
 Cambiar prioridad solo ante evidencia medible de producto, carga de jobs, acuerdo de residencia o bloqueo de seguridad. Cada issue indicará: fase, valor cliente, funcionalidad real, negativa de permisos, datos alterados, cobertura de tests, líneas netas significativas, workflows en SHA y límites restantes.
+
+
+## Avance fase 6V–6X integrado y continuidad 6Y–7A (30 de noviembre de 2026)
+
+- **6V–6X (integrado en main, PR #249):** investigaciones, correlaciones revisadas y relevos persistentes con CAS, historial encadenado y segregación de los responsables. Mantener la aprobación interna diferenciada de resultados LIVE.
+- **6Y — Registro de evidencias de acción (PR #251 en desarrollo):** contratos persistentes de afirmaciones y referencias, revisión humana separada y trazabilidad de la clasificación. Una referencia autenticada por declaración del revisor **no equivale** a verificación mediante API del proveedor. El estado `RECEIPT_REVIEWED_INTERNAL` nunca acredita ejecución por CyberPilot.
+- **6Z — Centro operativo (PR #251 en desarrollo):** agregador de ledger auditado, cuentas de trabajo, riesgos, evidencias pendientes, responsables, filtros y exportaciones. Denegar el agregado cuando los ledgers estén corruptos, fuera de tenant o excedan el límite; no convertir la ausencia de registros en seguridad demostrada.
+- **7A — Paquete de garantías offline (PR #251 en desarrollo):** manifests exportables sin payloads, cadena de hashes y raíz Merkle, procedencia con seudonimización, brechas de evidencia, reportes JSON/CSV. Hash y Merkle dan detección local de alteración; **no son firma digital, comprobación legal ni comprobante del proveedor**.
+- Las tres etapas requieren >1.000 líneas netas funcionales nuevas por C excluyendo pruebas, fixtures y documentación, más CI, Security, Local E2E, LAB, backup y closeout si se ejecuta, para el SHA exacto antes de fusionar.
+- **Siguientes dependencias:** revisión real de recibos LIVE en un tenant autorizado con scopes mínimos y logs auditablemente independientes; firma del manifiesto mediante servicio de firmas con claves y políticas de custodia; y endurecimiento RBAC por acción con pen-test. No habilitar automáticamente ninguna escritura remediadora.

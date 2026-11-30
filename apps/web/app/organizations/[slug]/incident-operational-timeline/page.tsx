@@ -35,6 +35,14 @@ export default async function IncidentTimelinePage({ params }: Props) {
       <p><Link href={"/organizations/" + encodeURIComponent(slug) +
         "/incident-persisted-shift-handoffs"}>Relevos de turno auditables</Link></p>
     </nav>
+    <nav aria-label="Consolidación y auditoría">
+      <p><Link href={"/organizations/" + encodeURIComponent(slug) +
+        "/incident-provider-proof"}>Revisión de evidencias de proveedor</Link></p>
+      <p><Link href={"/organizations/" + encodeURIComponent(slug) +
+        "/incident-operations-center"}>Centro de operaciones integrado</Link></p>
+      <p><Link href={"/organizations/" + encodeURIComponent(slug) +
+        "/incident-assurance-bundle"}>Paquete de auditoría y garantías</Link></p>
+    </nav>
     {permitted ? <IncidentOperationalTimelineWorkspace slug={slug} /> :
       <p role="alert">Acceso restringido a propietarios, administradores
         y auditores de esta organización.</p>}
