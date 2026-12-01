@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
  * to authorize external remediations, tenant-wide identity correlation or
  * receipt of actions taken by a cloud provider.
  */
-export type CoordinationKind = "INVESTIGATION" | "CORRELATION" | "SHIFT" | "VERIFICATION" | "ADMISSION";
+export type CoordinationKind = "INVESTIGATION" | "CORRELATION" | "SHIFT" | "VERIFICATION";
 export type CoordinationRole = "OWNER" | "ADMIN" | "AUDITOR";
 export type CoordinationState =
   "OPEN" | "ACTIVE" | "PENDING_REVIEW" | "ACCEPTED_INTERNAL" |
@@ -46,7 +46,7 @@ const hash = (x: unknown): x is string =>
 const timestamp = (x: unknown): x is string =>
   typeof x === "string" && Number.isFinite(Date.parse(x)) &&
   new Date(x).toISOString() === x;
-const kinds: CoordinationKind[] = ["INVESTIGATION", "CORRELATION", "SHIFT", "VERIFICATION", "ADMISSION"];
+const kinds: CoordinationKind[] = ["INVESTIGATION", "CORRELATION", "SHIFT", "VERIFICATION"];
 const states: CoordinationState[] = [
   "OPEN", "ACTIVE", "PENDING_REVIEW", "ACCEPTED_INTERNAL",
   "REJECTED_INTERNAL", "CLOSED_INTERNAL", "REOPENED",
