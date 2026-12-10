@@ -152,7 +152,7 @@ describe("7B evidence export boundary", () => {
   it("requires trusted membership provenance", () => {
     const { context } = fixture();
     context.actorMembership!.provenance =
-      "CLIENT_ASSERTION" as typeof context.actorMembership.provenance;
+      "CLIENT_ASSERTION" as "CURRENT_DATABASE_MEMBERSHIP";
     expect(validateEvidenceExportContext(context))
       .toContain("CONTEXT_ACTOR_MEMBERSHIP");
   });
