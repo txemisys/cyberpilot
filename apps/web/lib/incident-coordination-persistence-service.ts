@@ -29,6 +29,19 @@ export async function authorizeCoordination(
   if (!member || member.role !== actor.role)
     fail("COORDINATION_MEMBERSHIP_REVOKED");
 }
+/** Recheck the authenticated membership inside the same serializable transaction
+ * as the ledger mutation. A session role alone is never a write grant. */
+async function authorizeCoordinationTransaction(
+  tx: Prisma.TransactionClient, actor: IncidentActor,
+) {
+  const membership = await tx.membership.findFirst({
+    where: { organizationId: actor.organizationId, userId: actor.userId },
+    select: { role: true },
+  });
+  if (!membership || membership.role !== actor.role ||
+      !["OWNER", "ADMIN"].includes(membership.role))
+    fail("COORDINATION_MEMBERSHIP_REVOKED");
+}
 export async function checkIncidentMembership(
   actor: IncidentActor, incidentId: string,
 ) {
@@ -123,6 +136,7 @@ export async function createPersistedCoordination<T>(
     fail("COORDINATION_CREATE_PROOF_INVALID");
   const incident = await checkIncidentMembership(actor, snapshot.incidentId);
   return db.$transaction(async tx => {
+    await authorizeCoordinationTransaction(tx, actor);
     const current = await tx.guidedIncidentCase.findFirst({
       where: { organizationId: actor.organizationId, id: snapshot.incidentId },
       select: { revision: true, snapshotDigest: true },
@@ -179,6 +193,7 @@ export async function mutatePersistedCoordination<T>(
     x.commandId === next.event.commandId);
   if (duplicate) fail("COORDINATION_COMMAND_REPLAY");
   return db.$transaction(async tx => {
+    await authorizeCoordinationTransaction(tx, actor);
     const incident = await tx.guidedIncidentCase.findFirst({
       where: { organizationId: actor.organizationId,
         id: previous.snapshot.incidentId },
