@@ -22,6 +22,33 @@ async function authorize(actor: IncidentActor, write = false) {
     fail("INCIDENT_ACTIVE_MEMBERSHIP_REQUIRED");
   return member.role;
 }
+async function authorizeIncidentTransaction(
+  tx: Prisma.TransactionClient, actor: IncidentActor,
+) {
+  const member = await tx.membership.findFirst({
+    where: { organizationId: actor.organizationId, userId: actor.userId },
+    select: { role: true },
+  });
+  if (!member || member.role !== actor.role || member.role === "AUDITOR")
+    fail("INCIDENT_ACTIVE_MEMBERSHIP_REQUIRED");
+}
+async function assertTransactionRelations(
+  tx: Prisma.TransactionClient, organizationId: string,
+  ownerUserId: string | null, relatedDecisionCaseId: string | null,
+) {
+  if (ownerUserId !== null) {
+    const owner = await tx.membership.findFirst({
+      where: { organizationId, userId: ownerUserId }, select: { id: true },
+    });
+    if (!owner) fail("INCIDENT_OWNER_NOT_IN_TENANT");
+  }
+  if (relatedDecisionCaseId !== null) {
+    const decision = await tx.evidenceDecisionCase.findFirst({
+      where: { organizationId, id: relatedDecisionCaseId }, select: { id: true },
+    });
+    if (!decision) fail("INCIDENT_DECISION_NOT_IN_TENANT");
+  }
+}
 async function checkOwner(organizationId: string, ownerUserId: string | null) {
   if (ownerUserId === null) return;
   if (!ident(ownerUserId)) fail("INCIDENT_OWNER_INVALID");
@@ -71,6 +98,9 @@ export async function createGuidedIncident(actor: IncidentActor, input: {
   await checkDecision(actor.organizationId, input.relatedDecisionCaseId);
   const now = new Date();
   return db.$transaction(async tx => {
+    await authorizeIncidentTransaction(tx, actor);
+    await assertTransactionRelations(tx, actor.organizationId,
+      input.ownerUserId, input.relatedDecisionCaseId);
     const record = await tx.guidedIncidentCase.create({
       data: { organizationId: actor.organizationId, type: input.type,
         title: input.title, subjectReference: input.subjectReference,
@@ -128,6 +158,10 @@ export async function updateGuidedIncident(actor: IncidentActor,
   if (!result.accepted || !result.event) fail(result.code);
   const next = result.snapshot, event = result.event;
   return db.$transaction(async tx => {
+    await authorizeIncidentTransaction(tx, actor);
+    if (command.kind === "ASSIGN")
+      await assertTransactionRelations(tx, actor.organizationId,
+        next.ownerUserId, null);
     const count = await tx.guidedIncidentCase.updateMany({ where: {
       id: record.id, organizationId: actor.organizationId,
       revision: record.revision, snapshotDigest: record.snapshotDigest,
