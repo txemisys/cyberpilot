@@ -5,6 +5,7 @@ import { createIncident, incidentCreationEvent, incidentDigest, auditIncident,
   applyIncidentCommand, validateIncidentSnapshot, type IncidentMutation,
   type IncidentSnapshot, type IncidentEvent } from "./incident-case-domain";
 import { exportIncidentDossier, buildIncidentPortfolio } from "./incident-operations-domain";
+import { evaluateIncidentBoundary, type BoundaryDecision } from "./incident-boundary-policy";
 
 export class IncidentServiceError extends Error {
   constructor(public readonly code: string) { super(code); }
@@ -31,6 +32,15 @@ async function authorizeIncidentTransaction(
   });
   if (!member || member.role !== actor.role || member.role === "AUDITOR")
     fail("INCIDENT_ACTIVE_MEMBERSHIP_REQUIRED");
+}
+async function auditBoundary(tx: Prisma.TransactionClient, actor: IncidentActor,
+  incidentId: string, decision: BoundaryDecision) {
+  await tx.auditEvent.create({ data: {
+    organizationId: actor.organizationId, actorType: "USER", actorUserId: actor.userId,
+    action: "INCIDENT_BOUNDARY_DECISION", resourceType: "GUIDED_INCIDENT_CASE",
+    resourceId: incidentId, metadata: decision as unknown as Prisma.InputJsonValue,
+    occurredAt: new Date(decision.checkedAt),
+  } });
 }
 async function assertTransactionRelations(
   tx: Prisma.TransactionClient, organizationId: string,
@@ -140,7 +150,7 @@ export async function updateGuidedIncident(actor: IncidentActor,
     organizationId: actor.organizationId, id: command.incidentId,
   } });
   if (!record) fail("INCIDENT_NOT_IN_TENANT");
-  const previous = fromRow(record);
+  fromRow(record);
   // Browser-supplied evidence is a declaration, never independent provider proof.
   // The server controls the recording time and rejects forged independence.
   if (command.kind === "ATTACH_EVIDENCE" &&
@@ -151,14 +161,45 @@ export async function updateGuidedIncident(actor: IncidentActor,
     { ...command, evidence: { ...command.evidence,
       recordedAt: new Date().toISOString(), independent: false as const,
       providerOperation: false as const } } : command;
-  const result = applyIncidentCommand(previous, {
-    ...safeCommand, actorUserId: actor.userId, organizationId: actor.organizationId,
-    role, at: new Date().toISOString(),
-  });
-  if (!result.accepted || !result.event) fail(result.code);
-  const next = result.snapshot, event = result.event;
-  return db.$transaction(async tx => {
+  const outcome = await db.$transaction(async tx => {
     await authorizeIncidentTransaction(tx, actor);
+    const latest = await tx.guidedIncidentCase.findFirst({ where: {
+      id: record.id, organizationId: actor.organizationId,
+    } });
+    if (!latest || latest.revision !== record.revision ||
+        latest.snapshotDigest !== record.snapshotDigest)
+      fail("INCIDENT_CONCURRENT_REVISION_CONFLICT");
+    const current = fromRow(latest);
+    const approverIds = [...new Set(current.approvals.map(a => a.approvedById))];
+    const currentApprovers = await tx.membership.findMany({
+      where: { organizationId: actor.organizationId, userId: { in: approverIds } },
+      select: { organizationId: true, userId: true, role: true },
+    });
+    const checkedAt = new Date().toISOString();
+    // Legacy events omit step identifiers. A matching snapshot timestamp is
+    // the narrowest available attribution; ambiguous timestamps fail closed.
+    const step = current.steps.find(x => x.stepId === command.stepId);
+    const changes = step ? await tx.guidedIncidentEvent.findMany({
+      where: { organizationId: actor.organizationId, incidentId: current.id,
+        occurredAt: new Date(step.lastChangedAt),
+        command: { in: ["STEP_START", "STEP_BLOCK", "STEP_REPORT", "ATTACH_EVIDENCE",
+          "STEP_RESET"] } },
+      take: 2, select: { actorUserId: true },
+    }) : [];
+    const decision = evaluateIncidentBoundary({
+      snapshot: current, actor, membership: { ...actor, role },
+      operation: command.kind, command: safeCommand, checkedAt, currentApprovers,
+      lastStepActorId: changes.length === 1 ? changes[0]!.actorUserId :
+        changes.length > 1 ? actor.userId : null,
+    });
+    await auditBoundary(tx, actor, current.id, decision);
+    if (!decision.allowed) return { denied: decision.code } as const;
+    const result = applyIncidentCommand(current, {
+      ...safeCommand, actorUserId: actor.userId, organizationId: actor.organizationId,
+      role, at: checkedAt,
+    });
+    if (!result.accepted || !result.event) return { denied: result.code } as const;
+    const next = result.snapshot, event = result.event;
     if (command.kind === "ASSIGN")
       await assertTransactionRelations(tx, actor.organizationId,
         next.ownerUserId, null);
@@ -182,6 +223,8 @@ export async function updateGuidedIncident(actor: IncidentActor,
     return { case: next, event, providerWrites: 0 as const,
       independentlyContained: false as const };
   }, { isolationLevel: "Serializable" });
+  if ("denied" in outcome && outcome.denied) fail(outcome.denied);
+  return outcome;
 }
 export async function readGuidedIncidents(actor: IncidentActor, query: {
   offset?: number; limit?: number; type?: IncidentType;
