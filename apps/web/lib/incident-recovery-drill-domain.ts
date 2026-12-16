@@ -290,6 +290,7 @@ export function exportRecoveryDrill(s: RecoveryDrill, events: RecoveryEvent[]) {
   const base = {
     schema: "cyberpilot.incident.recovery.export.v1" as const,
     snapshot: s, events, metrics: measureRecovery(s),
+    observationDigest: recoveryObservationDigest(s),
     providerWrites: 0 as const, managedRecoveryVerified: false as const,
   };
   return { ...base, digest: recoveryDigest(base) };
