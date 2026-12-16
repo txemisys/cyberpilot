@@ -5,7 +5,7 @@ import { createIncident, incidentCreationEvent, incidentDigest, auditIncident,
   applyIncidentCommand, validateIncidentSnapshot, type IncidentMutation,
   type IncidentSnapshot, type IncidentEvent } from "./incident-case-domain";
 import { exportIncidentDossier, buildIncidentPortfolio } from "./incident-operations-domain";
-import { evaluateIncidentBoundary, type BoundaryDecision } from "./incident-boundary-policy";
+import { evaluateIncidentBoundary, incidentEvidenceCeiling, type BoundaryDecision } from "./incident-boundary-policy";
 
 export class IncidentServiceError extends Error {
   constructor(public readonly code: string) { super(code); }
@@ -264,21 +264,43 @@ export async function readGuidedIncidents(actor: IncidentActor, query: {
 }
 export async function readGuidedIncidentDossier(actor: IncidentActor, id: string,
   format: "JSON" | "CSV" | "MARKDOWN" = "JSON") {
-  await authorize(actor);
-  if (!ident(id)) fail("INCIDENT_ID_INVALID");
-  const row = await db.guidedIncidentCase.findFirst({
-    where: { organizationId: actor.organizationId, id } });
-  if (!row) fail("INCIDENT_NOT_IN_TENANT");
-  const snapshot = fromRow(row);
-  const events = await db.guidedIncidentEvent.findMany({
-    where: { organizationId: actor.organizationId, incidentId: id },
-    take: 2001, orderBy: [{ revision: "asc" }],
-  });
-  const mapped = events.slice(0, 2000).map(toEvent);
-  const audit = auditIncident(snapshot, mapped, events.length > 2000);
-  return { snapshot, events: mapped, audit,
-    artifact: exportIncidentDossier(snapshot, mapped, format),
-    providerCalls: 0 as const, actualContainmentProven: false as const };
+  if (!ident(id) || !ident(actor.organizationId) || !ident(actor.userId))
+    fail("INCIDENT_ID_INVALID");
+  if (!["JSON", "CSV", "MARKDOWN"].includes(format)) fail("INCIDENT_FORMAT_INVALID");
+  const outcome = await db.$transaction(async tx => {
+    const membership = await tx.membership.findFirst({
+      where: { organizationId: actor.organizationId, userId: actor.userId },
+      select: { organizationId: true, userId: true, role: true },
+    });
+    if (!membership || membership.role !== actor.role)
+      fail("INCIDENT_ACTIVE_MEMBERSHIP_REQUIRED");
+    const row = await tx.guidedIncidentCase.findFirst({
+      where: { organizationId: actor.organizationId, id },
+    });
+    if (!row) fail("INCIDENT_NOT_IN_TENANT");
+    const snapshot = fromRow(row);
+    const decision = evaluateIncidentBoundary({
+      snapshot, actor, membership, operation: "EXPORT",
+      currentApprovers: [], lastStepActorId: null,
+      checkedAt: new Date().toISOString(),
+    });
+    await auditBoundary(tx, actor, id, decision);
+    if (!decision.allowed) return { denied: decision.code } as const;
+    const events = await tx.guidedIncidentEvent.findMany({
+      where: { organizationId: actor.organizationId, incidentId: id },
+      take: 2001, orderBy: [{ revision: "asc" }],
+    });
+    const mapped = events.slice(0, 2000).map(toEvent);
+    const audit = auditIncident(snapshot, mapped, events.length > 2000);
+    if (!audit.valid) return { denied: "INCIDENT_EXPORT_INTEGRITY_DENIED" } as const;
+    return { snapshot, events: mapped, audit,
+      artifact: exportIncidentDossier(snapshot, mapped, format),
+      classification: incidentEvidenceCeiling(snapshot),
+      authorizationDigest: decision.digest,
+      providerCalls: 0 as const, actualContainmentProven: false as const };
+  }, { isolationLevel: "Serializable" });
+  if ("denied" in outcome && outcome.denied) fail(outcome.denied);
+  return outcome;
 }
 export async function readGuidedIncidentPortfolio(actor: IncidentActor) {
   await authorize(actor);
