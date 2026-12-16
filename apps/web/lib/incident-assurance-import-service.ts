@@ -5,6 +5,8 @@ import {
   type AssuranceImportResult,
 } from "./incident-assurance-import-domain";
 import { assuranceHash } from "./incident-assurance-bundle-domain";
+import { verifyAssuranceAttestation, type AttestationResult } from "./incident-assurance-attestation-domain";
+import { loadAssuranceTrustStore } from "./incident-assurance-trust-store";
 
 const id = (v: unknown): v is string => typeof v === "string" &&
   /^[A-Za-z0-9][A-Za-z0-9_.:-]{3,127}$/.test(v);
@@ -42,7 +44,9 @@ export type AssuranceImportReceipt = {
   checkedAt: string;
   inputDigest: string;
   result: AssuranceImportResult;
-  verifierVersion: 1;
+  attestation?: AttestationResult;
+  trustStoreDigest?: string;
+  verifierVersion: 1 | 2;
   persisted: true;
   providerEffectsVerified: false;
   digest: string;
@@ -52,7 +56,11 @@ function receiptFromMetadata(value: unknown): AssuranceImportReceipt {
     return fail("ASSURANCE_IMPORT_RECEIPT_CORRUPT");
   const r = value as AssuranceImportReceipt;
   if (r.schema !== "cyberpilot.assurance.import.receipt.v1" ||
-      r.verifierVersion !== 1 || r.persisted !== true ||
+      ![1, 2].includes(r.verifierVersion) ||
+      (r.verifierVersion === 2 && (!r.attestation ||
+        r.attestation.providerEffectsVerified !== false ||
+        r.attestation.manifestDigest !== r.result?.manifestDigest ||
+        !/^[a-f0-9]{64}$/.test(r.trustStoreDigest ?? ""))) || r.persisted !== true ||
       r.providerEffectsVerified !== false || !r.result ||
       r.result.providerEffectsVerified !== false ||
       r.result.signatureVerified !== false ||
@@ -69,6 +77,26 @@ export async function recordAssuranceImport(actor: IncidentActor, input: {
       Buffer.byteLength(input.raw, "utf8") > ASSURANCE_IMPORT_MAX_BYTES)
     fail("ASSURANCE_IMPORT_REQUEST_INVALID");
   const inputDigest = assuranceHash(input.raw);
+  // The envelope carries a detached signature, not trust anchors.
+  let manifestRaw = input.raw;
+  let attestation: unknown = null;
+  try {
+    const parsed: unknown = JSON.parse(input.raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed) &&
+        (parsed as Record<string, unknown>).schema === "cyberpilot.assurance.signed-package.v1") {
+      const envelope = parsed as Record<string, unknown>;
+      if (Object.keys(envelope).length !== 3 ||
+          !Object.prototype.hasOwnProperty.call(envelope, "manifest") ||
+          !Object.prototype.hasOwnProperty.call(envelope, "attestation"))
+        fail("ASSURANCE_IMPORT_ENVELOPE_INVALID");
+      manifestRaw = JSON.stringify(envelope.manifest);
+      attestation = envelope.attestation;
+    }
+  } catch (e) {
+    if (e instanceof Error && e.message === "ASSURANCE_IMPORT_ENVELOPE_INVALID") throw e;
+    // Invalid JSON is recorded as a rejected verification.
+  }
+  const trust = loadAssuranceTrustStore(actor.organizationId);
   return db.$transaction(async tx => {
     const incident = await scope(tx, actor, input.incidentId, true);
     const incidentReference = reference(actor.organizationId, input.incidentId);
@@ -83,20 +111,26 @@ export async function recordAssuranceImport(actor: IncidentActor, input: {
       const receipt = receiptFromMetadata(old.metadata);
       if (old.actorUserId !== actor.userId ||
           receipt.inputDigest !== inputDigest ||
-          receipt.incidentRevision !== incident.revision)
+          receipt.incidentRevision !== incident.revision ||
+          receipt.trustStoreDigest !== trust.digest)
         fail("ASSURANCE_IMPORT_REPLAY_CONFLICT");
       return { receipt, replayed: true as const };
     }
     const checkedAt = new Date().toISOString();
-    const result = parseAndVerifyAssurance(input.raw, {
+    const result = parseAndVerifyAssurance(manifestRaw, {
       organizationId: actor.organizationId, incidentId: input.incidentId,
       allowInternalIdentifiers: true, checkedAt,
+    });
+    const signature = verifyAssuranceAttestation({
+      attestation, verification: result, organizationId: actor.organizationId,
+      incidentId: input.incidentId, checkedAt, trustKeys: trust.keys,
     });
     const base = {
       schema: "cyberpilot.assurance.import.receipt.v1" as const,
       attemptId: input.attemptId, incidentReference, actorReference,
       incidentRevision: incident.revision, checkedAt, inputDigest, result,
-      verifierVersion: 1 as const, persisted: true as const,
+      attestation: signature, trustStoreDigest: trust.digest,
+      verifierVersion: 2 as const, persisted: true as const,
       providerEffectsVerified: false as const,
     };
     const receipt: AssuranceImportReceipt = { ...base, digest: assuranceHash(base) };
