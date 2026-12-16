@@ -2,6 +2,7 @@ import Link from "next/link";
 import { requireOrganizationAccess } from "../../../../lib/organizations";
 import { IncidentAssuranceBundleWorkspace } from
   "../../../../components/incident-assurance-bundle-workspace";
+import { IncidentAssuranceImportWorkspace } from "../../../../components/incident-assurance-import-workspace";
 export const dynamic = "force-dynamic";
 type Props = { params: Promise<{ slug: string }> };
 export default async function IncidentAssuranceBundlePage({ params }: Props) {
@@ -18,8 +19,11 @@ export default async function IncidentAssuranceBundlePage({ params }: Props) {
       certificada por un proveedor.</p>
     <p><Link href={"/organizations/" + encodeURIComponent(slug) +
       "/incident-operations-center"}>Volver al centro operativo</Link></p>
-    {canRead ? <IncidentAssuranceBundleWorkspace slug={slug}
-      canInternal={membership.role !== "AUDITOR"} /> :
+    {canRead ? <>
+      <IncidentAssuranceBundleWorkspace slug={slug} canInternal={membership.role !== "AUDITOR"} />
+      <IncidentAssuranceImportWorkspace slug={slug} canWrite={membership.role !== "AUDITOR"} />
+      <p><Link href={"/organizations/" + encodeURIComponent(slug) + "/incident-recovery-drill"}>Expedientes de recuperación RPO/RTO</Link></p>
+    </> :
       <p role="alert">Acceso restringido a propietarios,
         administradores y auditores de esta organización.</p>}
   </section></main>;
