@@ -1,0 +1,163 @@
+import { db, type Prisma } from "@cyberpilot/database";
+import type { IncidentActor } from "./incident-case-service";
+import {
+  createRecoveryDrill, applyRecoveryCommand, verifyRecoveryHistory,
+  measureRecovery, exportRecoveryDrill, recoveryDigest,
+  type RecoveryDrill, type RecoveryEvent, type RecoveryAction,
+  type RecoveryObjective, type RecoveryEnvironment,
+} from "./incident-recovery-drill-domain";
+
+const resourceType = "INCIDENT_RECOVERY_DRILL_V1";
+const id = (v: unknown): v is string => typeof v === "string" &&
+  /^[A-Za-z0-9][A-Za-z0-9_.:-]{3,127}$/.test(v);
+const fail = (code: string): never => { throw Error(code); };
+const MAX_EVENTS = 1000;
+type StoredEntry = {
+  schema: "cyberpilot.recovery.persistence.v1";
+  snapshot: RecoveryDrill;
+  event: RecoveryEvent;
+  requestDigest: string;
+  digest: string;
+};
+async function authorize(tx: Prisma.TransactionClient, actor: IncidentActor,
+  incidentId: string, write: boolean) {
+  if (![actor.organizationId, actor.userId, incidentId].every(id))
+    fail("RECOVERY_SCOPE_INVALID");
+  const membership = await tx.membership.findFirst({
+    where: { organizationId: actor.organizationId, userId: actor.userId },
+    select: { role: true },
+  });
+  if (!membership || membership.role !== actor.role ||
+      !["OWNER", "ADMIN", "AUDITOR"].includes(membership.role) ||
+      (write && membership.role === "AUDITOR"))
+    fail("RECOVERY_ROLE_DENIED");
+  const incident = await tx.guidedIncidentCase.findFirst({
+    where: { organizationId: actor.organizationId, id: incidentId },
+    select: { id: true },
+  });
+  if (!incident) fail("RECOVERY_INCIDENT_NOT_FOUND");
+}
+function resource(actor: IncidentActor, incidentId: string, drillId: string) {
+  if (!id(drillId)) fail("RECOVERY_RECORD_INVALID");
+  return recoveryDigest([resourceType, actor.organizationId, incidentId, drillId]);
+}
+function unpack(value: unknown): StoredEntry {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return fail("RECOVERY_HISTORY_CORRUPT");
+  const entry = value as StoredEntry;
+  if (entry.schema !== "cyberpilot.recovery.persistence.v1" ||
+      !entry.snapshot || !entry.event ||
+      !/^[a-f0-9]{64}$/.test(entry.requestDigest) ||
+      entry.digest !== recoveryDigest({ ...entry, digest: undefined }))
+    fail("RECOVERY_HISTORY_CORRUPT");
+  return entry;
+}
+async function load(tx: Prisma.TransactionClient, actor: IncidentActor,
+  incidentId: string, drillId: string) {
+  const resourceId = resource(actor, incidentId, drillId);
+  const rows = await tx.auditEvent.findMany({
+    where: { organizationId: actor.organizationId, resourceType, resourceId },
+    take: MAX_EVENTS + 1, select: {
+      metadata: true, actorUserId: true, action: true, occurredAt: true,
+    },
+  });
+  if (rows.length > MAX_EVENTS) fail("RECOVERY_HISTORY_LIMIT");
+  const entries = rows.map(row => {
+    const entry = unpack(row.metadata);
+    const { snapshot, event } = entry;
+    if (snapshot.organizationId !== actor.organizationId ||
+        snapshot.incidentId !== incidentId || snapshot.id !== drillId ||
+        event.actorId !== row.actorUserId ||
+        row.action !== "RECOVERY_" + event.action ||
+        row.occurredAt.toISOString() !== event.at ||
+        event.afterDigest !== recoveryDigest(snapshot))
+      fail("RECOVERY_HISTORY_CORRUPT");
+    return entry;
+  }).sort((a, b) => a.event.revision - b.event.revision);
+  const tip = entries.at(-1);
+  if (tip && verifyRecoveryHistory(tip.snapshot, entries.map(e => e.event)).length)
+    fail("RECOVERY_HISTORY_CORRUPT");
+  return { entries, tip, resourceId };
+}
+async function append(tx: Prisma.TransactionClient, actor: IncidentActor,
+  resourceId: string, snapshot: RecoveryDrill, event: RecoveryEvent,
+  requestDigest: string) {
+  const base = {
+    schema: "cyberpilot.recovery.persistence.v1" as const,
+    snapshot, event, requestDigest,
+  };
+  const entry = { ...base, digest: recoveryDigest(base) };
+  await tx.auditEvent.create({ data: {
+    organizationId: actor.organizationId, actorType: "USER",
+    actorUserId: actor.userId, resourceType, resourceId,
+    action: "RECOVERY_" + event.action,
+    occurredAt: new Date(event.at),
+    metadata: entry as unknown as Prisma.InputJsonValue,
+  } });
+  return entry;
+}
+function replay(entries: StoredEntry[], commandId: string,
+  actor: IncidentActor, requestDigest: string) {
+  const old = entries.find(e => e.event.commandId === commandId);
+  if (old && (old.event.actorId !== actor.userId || old.requestDigest !== requestDigest))
+    fail("RECOVERY_REPLAY_CONFLICT");
+  return old;
+}
+function response(entry: StoredEntry, replayed: boolean) {
+  return { snapshot: entry.snapshot, event: entry.event,
+    metrics: measureRecovery(entry.snapshot), replayed,
+    managedRecoveryVerified: false as const };
+}
+export async function createPersistedRecoveryDrill(actor: IncidentActor, input: {
+  incidentId: string; drillId: string; commandId: string;
+  objective: RecoveryObjective; environment: RecoveryEnvironment;
+}) {
+  if (!id(input.commandId)) fail("RECOVERY_COMMAND_INVALID");
+  const requestDigest = recoveryDigest(input);
+  return db.$transaction(async tx => {
+    await authorize(tx, actor, input.incidentId, true);
+    const history = await load(tx, actor, input.incidentId, input.drillId);
+    const previous = replay(history.entries, input.commandId, actor, requestDigest);
+    if (previous) return response(previous, true);
+    if (history.tip) fail("RECOVERY_ALREADY_EXISTS_CONFLICT");
+    const created = createRecoveryDrill({
+      id: input.drillId, organizationId: actor.organizationId,
+      incidentId: input.incidentId, commandId: input.commandId,
+      operatorId: actor.userId, at: new Date().toISOString(),
+      objective: input.objective, environment: input.environment,
+    });
+    return response(await append(tx, actor, history.resourceId,
+      created.snapshot, created.event, requestDigest), false);
+  }, { isolationLevel: "Serializable" });
+}
+export async function mutatePersistedRecoveryDrill(actor: IncidentActor, input: {
+  incidentId: string; drillId: string; commandId: string;
+  expectedRevision: number; action: RecoveryAction;
+}) {
+  if (!id(input.commandId)) fail("RECOVERY_COMMAND_INVALID");
+  const requestDigest = recoveryDigest(input);
+  return db.$transaction(async tx => {
+    await authorize(tx, actor, input.incidentId, true);
+    const history = await load(tx, actor, input.incidentId, input.drillId);
+    const previous = replay(history.entries, input.commandId, actor, requestDigest);
+    if (previous) return response(previous, true);
+    if (!history.tip) return fail("RECOVERY_RECORD_NOT_FOUND");
+    const next = applyRecoveryCommand(history.tip.snapshot, {
+      commandId: input.commandId, expectedRevision: input.expectedRevision,
+      organizationId: actor.organizationId, incidentId: input.incidentId,
+      actorId: actor.userId, role: actor.role as "OWNER" | "ADMIN",
+      at: new Date().toISOString(), action: input.action,
+    }, history.tip.event.digest);
+    return response(await append(tx, actor, history.resourceId,
+      next.snapshot, next.event, requestDigest), false);
+  }, { isolationLevel: "Serializable" });
+}
+export async function readPersistedRecoveryDrill(actor: IncidentActor,
+  incidentId: string, drillId: string) {
+  return db.$transaction(async tx => {
+    await authorize(tx, actor, incidentId, false);
+    const history = await load(tx, actor, incidentId, drillId);
+    if (!history.tip) return fail("RECOVERY_RECORD_NOT_FOUND");
+    return exportRecoveryDrill(history.tip.snapshot, history.entries.map(e => e.event));
+  }, { isolationLevel: "Serializable" });
+}
