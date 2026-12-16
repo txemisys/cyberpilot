@@ -2,7 +2,7 @@ import { db, type Prisma } from "@cyberpilot/database";
 import type { IncidentActor } from "./incident-case-service";
 import {
   createRecoveryDrill, applyRecoveryCommand, verifyRecoveryHistory,
-  measureRecovery, exportRecoveryDrill, recoveryDigest,
+  measureRecovery, exportRecoveryDrill, recoveryDigest, validateRecoveryDrill,
   type RecoveryDrill, type RecoveryEvent, type RecoveryAction,
   type RecoveryObjective, type RecoveryEnvironment,
 } from "./incident-recovery-drill-domain";
@@ -70,10 +70,61 @@ async function load(tx: Prisma.TransactionClient, actor: IncidentActor,
         event.actorId !== row.actorUserId ||
         row.action !== "RECOVERY_" + event.action ||
         row.occurredAt.toISOString() !== event.at ||
+        snapshot.revision !== event.revision || snapshot.updatedAt !== event.at ||
+        validateRecoveryDrill(snapshot).length !== 0 ||
         event.afterDigest !== recoveryDigest(snapshot))
       fail("RECOVERY_HISTORY_CORRUPT");
     return entry;
   }).sort((a, b) => a.event.revision - b.event.revision);
+  for (const [index, entry] of entries.entries()) {
+    const { snapshot, event } = entry;
+    if (index === 0) {
+      const root = createRecoveryDrill({
+        id: snapshot.id, organizationId: snapshot.organizationId,
+        incidentId: snapshot.incidentId, commandId: event.commandId,
+        operatorId: event.actorId, at: event.at,
+        objective: snapshot.objective, environment: snapshot.environment,
+      });
+      if (recoveryDigest(root.snapshot) !== recoveryDigest(snapshot) ||
+          root.event.digest !== event.digest) fail("RECOVERY_HISTORY_CORRUPT");
+      continue;
+    }
+    const previous = entries[index - 1]!;
+    let action: RecoveryAction;
+    switch (event.action) {
+      case "START":
+        if (!snapshot.disruptionAt || !snapshot.startEvidence)
+          return fail("RECOVERY_HISTORY_CORRUPT");
+        action = { kind: "START", backupAt: snapshot.backupAt,
+          disruptionAt: snapshot.disruptionAt, backupEvidence: snapshot.backupEvidence,
+          startEvidence: snapshot.startEvidence };
+        break;
+      case "COMPLETE":
+        if (!snapshot.completionEvidence) return fail("RECOVERY_HISTORY_CORRUPT");
+        action = { kind: "COMPLETE", completionEvidence: snapshot.completionEvidence };
+        break;
+      case "REVIEW":
+        if (!snapshot.review) return fail("RECOVERY_HISTORY_CORRUPT");
+        action = { kind: "REVIEW", decision: snapshot.review.decision,
+          note: snapshot.review.note, expectedObservationDigest: snapshot.review.observationDigest };
+        break;
+      case "ABORT":
+        if (!snapshot.abortReason) return fail("RECOVERY_HISTORY_CORRUPT");
+        action = { kind: "ABORT", reason: snapshot.abortReason };
+        break;
+      default: return fail("RECOVERY_HISTORY_CORRUPT");
+    }
+    // Historical membership is not reinterpreted as current authorization.
+    // Replay proves transition consistency; writes separately check current roles.
+    const replayed = applyRecoveryCommand(previous.snapshot, {
+      commandId: event.commandId, expectedRevision: previous.snapshot.revision,
+      organizationId: actor.organizationId, incidentId, actorId: event.actorId,
+      role: "ADMIN", at: event.at, action,
+    }, previous.event.digest);
+    if (recoveryDigest(replayed.snapshot) !== recoveryDigest(snapshot) ||
+        replayed.event.digest !== event.digest)
+      fail("RECOVERY_HISTORY_CORRUPT");
+  }
   const tip = entries.at(-1);
   if (tip && verifyRecoveryHistory(tip.snapshot, entries.map(e => e.event)).length)
     fail("RECOVERY_HISTORY_CORRUPT");
@@ -88,6 +139,7 @@ async function append(tx: Prisma.TransactionClient, actor: IncidentActor,
   };
   const entry = { ...base, digest: recoveryDigest(base) };
   await tx.auditEvent.create({ data: {
+    id: recoveryDigest([resourceId, event.revision]),
     organizationId: actor.organizationId, actorType: "USER",
     actorUserId: actor.userId, resourceType, resourceId,
     action: "RECOVERY_" + event.action,
