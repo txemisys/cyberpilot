@@ -118,7 +118,7 @@ export function IncidentAssuranceImportWorkspace({ slug, canWrite }: {
     <h2>Importación y custodia de assurance</h2>
     <p>Comprueba un manifiesto JSON o un paquete firmado con claves de confianza
       configuradas por el servidor. La firma no demuestra remediación externa.</p>
-    <label>Identificador del incidente
+    <label>Incidente para importar assurance
       <input value={incidentId} maxLength={128} disabled={busy}
         onChange={e => { setIncidentId(e.target.value); reset(); }} />
     </label>
