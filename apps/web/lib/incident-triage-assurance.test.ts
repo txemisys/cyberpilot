@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import { createIncident,incidentCreationEvent,type IncidentSnapshot }
+import { createIncident,incidentCreationEvent,applyIncidentCommand,type IncidentSnapshot }
   from "./incident-case-domain";
 import { evaluateIncidentTriage,buildIncidentTriageBoard }
   from "./incident-triage-assurance";
@@ -36,12 +36,15 @@ describe("evidence-first incident SLA triage",()=>{
   it("distinguishes missing source proof from human declarations",()=>{
     const s=sample();
     const step=s.steps[0]!;
-    s.evidence.push({id:"evidence-1234",stepId:step.stepId,
-      source:"identity",sourceReference:"human-note",
-      observedAt:at,recordedAt:at,verdict:"DECLARED",
-      independent:false,providerOperation:false,summary:"Reported identity"});
-    step.evidenceIds.push("evidence-1234");
-    const reviewed=evaluateIncidentTriage(s,later);
+    const added=applyIncidentCommand(s,{kind:"ATTACH_EVIDENCE",
+      organizationId:s.organizationId,incidentId:s.id,expectedRevision:s.revision,
+      actorUserId:"admin-1234",role:"ADMIN",at,stepId:step.stepId,
+      evidence:{id:"evidence-1234",stepId:step.stepId,
+        source:"identity",sourceReference:"human-note",
+        observedAt:at,recordedAt:at,verdict:"DECLARED",
+        independent:false,providerOperation:false,summary:"Reported identity"}});
+    expect(added.accepted).toBe(true);
+    const reviewed=evaluateIncidentTriage(added.snapshot,later);
     expect(reviewed.stageReviews[0]!.missingSources).toContain("identity");
     expect(reviewed.stageReviews[0]!.declaredSources).toContain("identity");
     expect(reviewed.containmentProven).toBe(false);
@@ -80,3 +83,4 @@ describe("evidence-first incident SLA triage",()=>{
       .toBe(false);
   });
 });
+

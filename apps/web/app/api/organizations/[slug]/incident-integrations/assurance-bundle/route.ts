@@ -65,7 +65,7 @@ export async function GET(req: NextRequest, context: Context) {
     });
   } catch (error) {
     const code = error instanceof Error &&
-      /^(ASSURANCE_|COORDINATION_|OPERATIONS_)/.test(error.message) ?
+      /^(ASSURANCE_|COORDINATION_|OPERATIONS_|INCIDENT_ACCESS_)/.test(error.message) ?
         error.message : "ASSURANCE_SERVICE_UNAVAILABLE";
     const status = /DENIED|MEMBERSHIP|ROLE/.test(code) ? 403 :
       /NOT_FOUND/.test(code) ? 404 :
@@ -78,3 +78,4 @@ export async function POST() { return reject("ASSURANCE_READ_ONLY", 405); }
 export async function PATCH() { return reject("ASSURANCE_READ_ONLY", 405); }
 export async function PUT() { return reject("ASSURANCE_READ_ONLY", 405); }
 export async function DELETE() { return reject("ASSURANCE_READ_ONLY", 405); }
+

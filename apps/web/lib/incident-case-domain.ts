@@ -14,10 +14,16 @@ export type IncidentApproval = {
   reason: string; scopeDigest: string; expiresAt: string;
   forExecution: false;
 };
+export type IncidentStepProvenance = {
+  complete: boolean;
+  contributors: string[];
+  lastOperationalAt: string | null;
+};
 export type IncidentStepProgress = {
   stepId: string; status: StepState; assignedTo: string | null;
   lastChangedAt: string; note: string | null;
   evidenceIds: string[]; verifiedById: string | null;
+  provenance?: IncidentStepProvenance;
 };
 export type IncidentSnapshot = {
   schema: "cyberpilot.incident.case.v1"; id: string; organizationId: string;
@@ -100,7 +106,7 @@ export function createIncident(input: { id: string; organizationId: string;
     createdAt: input.at, updatedAt: input.at, updatedById: input.actorUserId,
     steps: book.steps.map(step => ({ stepId: step.id, status: "PENDING",
       assignedTo: null, lastChangedAt: input.at, note: null, evidenceIds: [],
-      verifiedById: null })), evidence: [], approvals: [], reviewNote: null,
+      verifiedById: null, provenance: { complete: true, contributors: [], lastOperationalAt: null } })), evidence: [], approvals: [], reviewNote: null,
     relatedDecisionCaseId: input.relatedDecisionCaseId ?? null,
     providerOperations: 0, containmentVerified: false,
     customerConsentEstablished: false, cyberScoreModified: false,
@@ -163,6 +169,19 @@ export function validateIncidentSnapshot(s: IncidentSnapshot): string[] {
       item.evidenceIds.some(x => !evidenceIds.has(x) ||
         s.evidence.find(e => e.id === x)?.stepId !== item.stepId))
       issues.push("STEP_PROGRESS_INVALID");
+    if (item.provenance !== undefined) {
+      const p = item.provenance;
+      if (!p || typeof p.complete !== "boolean" ||
+          !Array.isArray(p.contributors) || p.contributors.length > 150 ||
+          p.contributors.some(actor => !ident(actor)) ||
+          new Set(p.contributors).size !== p.contributors.length ||
+          (p.lastOperationalAt !== null && (!timestamp(p.lastOperationalAt) ||
+            p.lastOperationalAt < s.createdAt || p.lastOperationalAt > item.lastChangedAt)) ||
+          (p.contributors.length === 0) !== (p.lastOperationalAt === null) ||
+          (p.complete && p.contributors.length === 0 &&
+            (item.status !== "PENDING" || item.evidenceIds.length !== 0)))
+        issues.push("STEP_PROVENANCE_INVALID");
+    }
     if (item.status === "VERIFIED" && !item.verifiedById)
       issues.push("VERIFICATION_ACTOR_REQUIRED");
   }
@@ -175,6 +194,19 @@ export function validateIncidentSnapshot(s: IncidentSnapshot): string[] {
   }
   return [...new Set(issues)];
 }
+// Older digests remain valid: absence of provenance is never interpreted as
+// complete unless the step has no recorded activity whatsoever.
+export function incidentStepProvenance(s: IncidentSnapshot, step: IncidentStepProgress): IncidentStepProvenance {
+  if (step.provenance) return step.provenance;
+  return {
+    complete: s.revision === 1 && step.status === "PENDING" && step.lastChangedAt === s.createdAt &&
+      step.evidenceIds.length === 0 && !s.approvals.some(a => a.stepId === step.stepId),
+    contributors: [], lastOperationalAt: null,
+  };
+}
+const operationalCommands = new Set<IncidentCommand>([
+  "STEP_START", "STEP_BLOCK", "STEP_REPORT", "STEP_RESET", "ATTACH_EVIDENCE",
+]);
 function rejected(s: IncidentSnapshot, code: string): IncidentOutcome {
   return { accepted: false, code, snapshot: s, event: null,
     providerWrites: 0, securityOutcomeProven: false };
@@ -223,6 +255,8 @@ export function applyIncidentCommand(s: IncidentSnapshot, c: IncidentMutation): 
     const progress = next.steps.find(x => x.stepId === c.stepId);
     const spec = book.steps.find(x => x.id === c.stepId);
     if (!progress || !spec) return rejected(s, "INCIDENT_STEP_UNKNOWN");
+    if (progress.status === "VERIFIED" && c.kind !== "STEP_RESET")
+      return rejected(s, "INCIDENT_VERIFIED_STEP_IMMUTABLE");
     if (c.kind === "ATTACH_EVIDENCE") {
       const e = c.evidence;
       if (!e || e.stepId !== progress.stepId || next.evidence.some(x => x.id === e.id) ||
@@ -242,7 +276,6 @@ export function applyIncidentCommand(s: IncidentSnapshot, c: IncidentMutation): 
         return rejected(s, "INCIDENT_STEP_NOT_STARTABLE");
       progress.status = "IN_PROGRESS";
     } else if (c.kind === "STEP_BLOCK") {
-      if (progress.status === "VERIFIED") return rejected(s, "INCIDENT_VERIFIED_STEP_IMMUTABLE");
       progress.status = "BLOCKED"; progress.note = reason ?? null;
     } else if (c.kind === "STEP_REPORT") {
       if (!["IN_PROGRESS", "BLOCKED"].includes(progress.status))
@@ -271,6 +304,16 @@ export function applyIncidentCommand(s: IncidentSnapshot, c: IncidentMutation): 
       progress.status = "PENDING"; progress.verifiedById = null;
       progress.note = reason ?? null;
     } else return rejected(s, "INCIDENT_COMMAND_UNKNOWN");
+    if (operationalCommands.has(c.kind)) {
+      const provenance = incidentStepProvenance(s, s.steps.find(x => x.stepId === progress.stepId)!);
+      progress.provenance = {
+        complete: provenance.complete,
+        contributors: [...new Set([...provenance.contributors, c.actorUserId])].sort(),
+        lastOperationalAt: c.at,
+      };
+      // A previous authorization must not silently cover a changed step.
+      // Keep historical approvals for custody; policy checks their freshness.
+    }
     progress.lastChangedAt = c.at;
   }
   if (c.kind === "CLOSE") {
@@ -313,3 +356,4 @@ export function incidentApprovalScope(s: IncidentSnapshot, stepId: string) {
   return createHash("sha256").update(s.id + ":" + s.subjectReference + ":" +
     stepId + ":" + s.playbookDigest).digest("hex");
 }
+
