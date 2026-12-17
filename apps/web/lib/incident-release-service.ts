@@ -1,4 +1,5 @@
 import { db, type Prisma } from "@cyberpilot/database";
+import { requireIncidentAccess } from "./incident-access-service";
 import type { IncidentActor } from "./incident-case-service";
 import { auditIncident, incidentDigest, validateIncidentSnapshot,
   type IncidentEvent, type IncidentSnapshot } from "./incident-case-domain";
@@ -159,6 +160,7 @@ async function detail(tx: Tx, actor: IncidentActor, member: ReleaseMember, entry
 export async function previewIncidentRelease(actor: IncidentActor, incidentId: string, selection: ReleaseSelection) {
   return db.$transaction(async tx => {
     await authorize(tx, actor, incidentId, false);
+    await requireIncidentAccess(tx, actor, incidentId, "RELEASE_DETAIL");
     const { scope } = await resolveSource(tx, actor, incidentId, selection);
     return { scope, scopeDigest: releaseHash(scope), blockers: releaseBlockers(scope),
       internalAcceptanceOnly: true as const, providerWritesAuthorized: false as const };
@@ -172,6 +174,7 @@ export async function requestIncidentRelease(actor: IncidentActor, input: {
   const requestDigest = releaseHash(input);
   return db.$transaction(async tx => {
     const member = await authorize(tx, actor, input.incidentId, true);
+    await requireIncidentAccess(tx, actor, input.incidentId, "RELEASE_MUTATION");
     const history = await load(tx, actor, input.incidentId, input.releaseId);
     const previous = checkReplay(history.entries, actor, input.commandId, requestDigest);
     const { scope } = await resolveSource(tx, actor, input.incidentId, input.selection);
@@ -195,6 +198,7 @@ export async function mutateIncidentRelease(actor: IncidentActor, input: {
   const requestDigest = releaseHash(input);
   return db.$transaction(async tx => {
     const member = await authorize(tx, actor, input.incidentId, true);
+    await requireIncidentAccess(tx, actor, input.incidentId, "RELEASE_MUTATION");
     const history = await load(tx, actor, input.incidentId, input.releaseId);
     if (!history.tip) return fail("NOT_FOUND");
     const s = history.tip.snapshot;
@@ -223,6 +227,7 @@ export async function mutateIncidentRelease(actor: IncidentActor, input: {
 export async function readIncidentRelease(actor: IncidentActor, incidentId: string, id: string) {
   return db.$transaction(async tx => {
     const member = await authorize(tx, actor, incidentId, false);
+    await requireIncidentAccess(tx, actor, incidentId, "RELEASE_DETAIL");
     const history = await load(tx, actor, incidentId, id);
     if (!history.tip) return fail("NOT_FOUND");
     const { scope } = await resolveSource(tx, actor, incidentId, releaseSelection(history.tip.snapshot.scope.source));
@@ -234,6 +239,7 @@ export async function listIncidentReleases(actor: IncidentActor, incidentId: str
       !Number.isSafeInteger(limit) || limit < 1 || limit > RELEASE_MAX_PAGE_SIZE) return fail("PAGE_INVALID");
   return db.$transaction(async tx => {
     const member = await authorize(tx, actor, incidentId, false);
+    await requireIncidentAccess(tx, actor, incidentId, "RELEASE_INDEX");
     await incidentSource(tx, actor, incidentId);
     const roots = await tx.auditEvent.findMany({
       where: { organizationId: actor.organizationId, resourceType, action: "RELEASE_REQUEST",

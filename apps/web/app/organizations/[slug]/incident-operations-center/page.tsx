@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { IncidentAccessReviewWorkspace } from "../../../../components/incident-access-review-workspace";
 import { requireOrganizationAccess } from "../../../../lib/organizations";
 import { IncidentOperationsCenterWorkspace } from
   "../../../../components/incident-operations-center-workspace";
@@ -16,8 +17,9 @@ export default async function IncidentOperationsCenterPage({ params }: Props) {
       indicadores describen actividad interna, nunca remediación acreditada.</p>
     <p><Link href={"/organizations/" + encodeURIComponent(slug) +
       "/incident-operational-timeline"}>Línea temporal detallada</Link></p>
-    {permitted ? <IncidentOperationsCenterWorkspace slug={slug} /> :
+    {membership.role === "AUDITOR" ? <IncidentAccessReviewWorkspace slug={slug} auditOnly /> : permitted ? <IncidentOperationsCenterWorkspace slug={slug} /> :
       <p role="alert">Acceso restringido a propietarios,
         administradores y auditores de esta organización.</p>}
   </section></main>;
 }
+

@@ -1,10 +1,8 @@
 import { db } from "@cyberpilot/database";
 import type { IncidentActor } from "./incident-case-service";
-import { readIncidentOperationsCenter } from
+import { readOperationsSourceInTransaction } from
   "./incident-operations-center-service";
-import {
-  authorizeCoordination, checkIncidentMembership, readCoordination,
-} from "./incident-coordination-persistence-service";
+
 import {
   buildAssuranceManifest, assuranceSourceCoverage,
   assuranceGapQueue, assuranceReportSummary,
@@ -13,15 +11,9 @@ import {
   defaultAssurancePackagePolicy, validateAssurancePolicy,
   type AssurancePackagePolicy,
 } from "./incident-assurance-bundle-domain";
-import type {
-  CoordinationEnvelope, CoordinationReceipt, CoordinationKind,
-} from "./incident-coordination-ledger-domain";
 const fail = (code: string): never => { throw Error(code); };
 const id = (x: unknown): x is string => typeof x === "string" &&
   /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{3,127}$/.test(x);
-const kinds: CoordinationKind[] = [
-  "INVESTIGATION", "CORRELATION", "SHIFT", "VERIFICATION",
-];
 /**
  * Every source ledger is read through the durable CAS history verifier.
  * A changed record, an inconsistent root, or a foreign row rejects the
@@ -31,52 +23,17 @@ export async function readIncidentAssuranceBundle(
   actor: IncidentActor, incidentId: string,
   policy: AssurancePackagePolicy = defaultAssurancePackagePolicy(),
 ) {
-  await authorizeCoordination(actor);
   if (!id(incidentId) || validateAssurancePolicy(policy).length)
-    fail("ASSURANCE_REQUEST_DENIED");
-  const previous = await checkIncidentMembership(actor, incidentId);
-  const operations = await readIncidentOperationsCenter(actor, incidentId);
-  const rows = await db.incidentCoordinationRecord.findMany({
-    where: { organizationId: actor.organizationId, incidentId,
-      kind: { in: kinds } },
-    select: { id: true, kind: true, revision: true },
-    orderBy: [{ kind: "asc" }, { id: "asc" }],
-    take: policy.maxSources + 1,
-  });
-  if (rows.length > policy.maxSources)
-    fail("ASSURANCE_RECORD_INVENTORY_EXCEEDS_LIMIT");
-  const coordination: Array<{
-    snapshot: CoordinationEnvelope<unknown>;
-    events: CoordinationReceipt[];
-  }> = [];
-  for (const row of rows) {
-    if (!kinds.includes(row.kind as CoordinationKind))
-      fail("ASSURANCE_UNKNOWN_LEDGER_KIND");
-    const history = await readCoordination<unknown>(actor,
-      row.id, row.kind as CoordinationKind);
-    if (history.snapshot.organizationId !== actor.organizationId ||
-        history.snapshot.incidentId !== incidentId ||
-        history.snapshot.revision !== row.revision)
-      fail("ASSURANCE_LEDGER_CHANGED");
-    coordination.push(history);
-  }
-  const inventory = new Map(coordination.map(x =>
-    [x.snapshot.id, x.snapshot.revision]));
-  if (operations.center.records.length !== inventory.size ||
-      operations.center.records.some(record =>
-        inventory.get(record.id) !== record.revision))
-    fail("ASSURANCE_OPERATIONS_SOURCE_SET_CHANGED");
-  const current = await checkIncidentMembership(actor, incidentId);
-  if (previous!.revision !== current!.revision ||
-      previous!.snapshotDigest !== current!.snapshotDigest ||
-      operations.center.incidentRevision !== current!.revision ||
-      operations.center.incidentDigest !== current!.snapshotDigest)
-    fail("ASSURANCE_INCIDENT_SOURCE_DRIFT");
+    return fail("ASSURANCE_REQUEST_DENIED");
+  return db.$transaction(async tx => {
+  const { inventory: coordination, result: operations } = await readOperationsSourceInTransaction(tx, actor, incidentId,
+    policy.privacy === "PSEUDONYMIZED" ? "ASSURANCE_PSEUDONYMIZED" : "ASSURANCE_IDENTIFIED");
+  if (coordination.length > policy.maxSources) return fail("ASSURANCE_RECORD_INVENTORY_EXCEEDS_LIMIT");
   const manifest = buildAssuranceManifest({
     organizationId: actor.organizationId, incidentId,
-    sourceIncidentRevision: current!.revision,
-    sourceIncidentDigest: current!.snapshotDigest,
-    generatedAt: new Date().toISOString(),
+    sourceIncidentRevision: operations.center.incidentRevision,
+    sourceIncidentDigest: operations.center.incidentDigest,
+    generatedAt: operations.center.generatedAt,
     coordination, operations: operations.center,
     policy, inventoryComplete: true,
   });
@@ -96,6 +53,7 @@ export async function readIncidentAssuranceBundle(
       "No LIVE remediation or notification occurs during export",
     ],
   };
+  }, { isolationLevel: "Serializable" });
 }
 export async function exportIncidentAssuranceBundle(
   actor: IncidentActor, incidentId: string,
@@ -124,3 +82,4 @@ export async function exportIncidentAssuranceBundle(
     authenticity: "UNSIGNED_LOCAL_CHECKSUM_ONLY" as const,
   };
 }
+

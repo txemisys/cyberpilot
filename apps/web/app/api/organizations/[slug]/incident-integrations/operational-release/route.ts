@@ -9,7 +9,7 @@ type Context = { params: Promise<{ slug: string }> };
 const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
 function json(data: unknown, status = 200) { return NextResponse.json(data, { status, headers }); }
 function error(e: unknown) {
-  const code = e instanceof Error && /^INCIDENT_RELEASE_[A-Z_]+$/.test(e.message) ?
+  const code = e instanceof Error && /^(INCIDENT_RELEASE_|INCIDENT_ACCESS_)[A-Z_]+$/.test(e.message) ?
     e.message : "INCIDENT_RELEASE_UNAVAILABLE";
   return json({ code, providerWritesAuthorized: false }, code.includes("DENIED") ? 403 :
     code.includes("NOT_FOUND") ? 404 : code.includes("CONFLICT") ? 409 :

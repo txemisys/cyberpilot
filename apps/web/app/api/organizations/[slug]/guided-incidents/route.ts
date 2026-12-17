@@ -30,7 +30,7 @@ function error(e: unknown, write = false) {
     return denied(e.code, e.code === "INCIDENT_BODY_TOO_LARGE" ? 413 : 400);
   if (e instanceof IncidentServiceError) {
     const status = /CONCURRENT|REVISION|NOT_STARTABLE|NOT_REPORTABLE|STEP_|PROOF_|APPROVAL_/.test(e.code) ?
-      409 : /ROLE|MEMBERSHIP|TENANT|DENIED/.test(e.code) ? 403 : 400;
+      409 : /ROLE|MEMBERSHIP|TENANT|DENIED|RELEASE_REQUIRED/.test(e.code) ? 403 : 400;
     return denied(e.code, status);
   }
   return denied(write ? "INCIDENT_WRITE_UNAVAILABLE" : "INCIDENT_READ_UNAVAILABLE", 503);

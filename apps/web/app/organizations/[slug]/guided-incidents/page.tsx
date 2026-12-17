@@ -14,8 +14,10 @@ export default async function GuidedIncidentsPage({ params }: Props) {
       Ninguna operación técnica se ejecuta desde esta vista.</p>
     <p><Link href={"/organizations/" + encodeURIComponent(slug)}>
       Volver al panel de la organización</Link></p>
+    <p><Link href={"/organizations/" + encodeURIComponent(slug) + "/incident-access-review"}>Revisión de permisos y acceso</Link></p>
     {canReview ? <GuidedIncidentWorkspace slug={slug}
       mayWrite={["OWNER", "ADMIN"].includes(membership.role)}/> :
       <p role="alert">Se requiere permiso de revisión.</p>}
   </section></main>;
 }
+

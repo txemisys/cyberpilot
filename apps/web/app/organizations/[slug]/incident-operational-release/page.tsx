@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { IncidentAccessReviewWorkspace } from "../../../../components/incident-access-review-workspace";
 import { requireOrganizationAccess } from "../../../../lib/organizations";
 import { IncidentOperationalReleaseWorkspace } from "../../../../components/incident-operational-release-workspace";
 export const dynamic = "force-dynamic";
@@ -17,7 +18,7 @@ export default async function IncidentOperationalReleasePage({ params, searchPar
     <p><Link href={base + "/guided-incidents"}>Incidentes</Link>{" · "}
       <Link href={base + "/incident-assurance-bundle"}>Custodia assurance</Link>{" · "}
       <Link href={base + "/incident-recovery-drill"}>Recuperación</Link></p>
-    {canRead ? <IncidentOperationalReleaseWorkspace slug={slug} userId={session.user.id}
+    {membership.role === "AUDITOR" ? <IncidentAccessReviewWorkspace slug={slug} auditOnly /> : canRead ? <IncidentOperationalReleaseWorkspace slug={slug} userId={session.user.id}
       initialIncidentId={incidentId ?? ""} canWrite={canWrite} /> :
       <p role="alert">Acceso restringido.</p>}
   </section></main>;

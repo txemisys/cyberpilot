@@ -1,4 +1,5 @@
 import { db, type Prisma } from "@cyberpilot/database";
+import { requireIncidentAccess } from "./incident-access-service";
 import type { IncidentActor } from "./incident-case-service";
 import {
   parseAndVerifyAssurance, ASSURANCE_IMPORT_MAX_BYTES,
@@ -35,6 +36,7 @@ async function scope(tx: Prisma.TransactionClient, actor: IncidentActor,
     select: { revision: true, snapshotDigest: true },
   });
   if (!incident) return fail("ASSURANCE_IMPORT_INCIDENT_NOT_FOUND");
+  await requireIncidentAccess(tx, actor, incidentId, write ? "ASSURANCE_IMPORT" : "ASSURANCE_RECEIPTS");
   return incident;
 }
 export type AssuranceImportReceipt = {

@@ -5,6 +5,7 @@ import { createIncident, incidentCreationEvent, incidentDigest, auditIncident,
   applyIncidentCommand, validateIncidentSnapshot, type IncidentMutation,
   type IncidentSnapshot, type IncidentEvent } from "./incident-case-domain";
 import { exportIncidentDossier, buildIncidentPortfolio } from "./incident-operations-domain";
+import { evaluateAccess } from "./incident-access-matrix";
 import { projectIncidentSummary } from "./incident-read-projection";
 import { evaluateIncidentBoundary, incidentEvidenceCeiling, type BoundaryDecision } from "./incident-boundary-policy";
 
@@ -177,6 +178,9 @@ export async function updateGuidedIncident(actor: IncidentActor,
       select: { organizationId: true, userId: true, role: true },
     });
     const checkedAt = new Date().toISOString();
+    const access = evaluateAccess({ snapshot: current, actor, member: { ...actor, role },
+      operation: "CASE_MUTATION", checkedAt });
+    if (!access.allowed) return { denied: access.code } as const;
     const decision = evaluateIncidentBoundary({
       snapshot: current, actor, membership: { ...actor, role },
       operation: command.kind, command: safeCommand, checkedAt, currentApprovers,
@@ -243,6 +247,9 @@ export async function readGuidedIncidents(actor: IncidentActor, query: {
   const incidents = rows.map(fromRow);
   const checkedAt = new Date().toISOString();
   for (const snapshot of incidents) {
+    const access = evaluateAccess({ snapshot, actor, member: membership,
+      operation: summaryOnly ? "CASE_SUMMARY" : "CASE_DETAIL", checkedAt });
+    if (!access.allowed) return fail(access.code);
     const decision = evaluateIncidentBoundary({ snapshot, actor, membership,
       operation: "READ", checkedAt, currentApprovers: [] });
     if (!decision.allowed) return fail(decision.code);
@@ -291,8 +298,9 @@ export async function readGuidedIncidentDossier(actor: IncidentActor, id: string
     });
     await auditBoundary(tx, actor, id, decision);
     if (!decision.allowed) return { denied: decision.code } as const;
-    if (incidentEvidenceCeiling(snapshot) !== "INTERNAL")
-      return { denied: "INCIDENT_SENSITIVE_EXPORT_RELEASE_REQUIRED" } as const;
+    const access = evaluateAccess({ snapshot, actor, member: membership,
+      operation: "DOSSIER_EXPORT", checkedAt: decision.checkedAt });
+    if (!access.allowed) return { denied: access.code } as const;
     const events = await tx.guidedIncidentEvent.findMany({
       where: { organizationId: actor.organizationId, incidentId: id },
       take: 2001, orderBy: [{ revision: "asc" }],

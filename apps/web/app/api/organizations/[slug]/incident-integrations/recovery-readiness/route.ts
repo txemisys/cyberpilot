@@ -14,7 +14,7 @@ export async function GET(req: NextRequest, context: Context) {
     return NextResponse.json(await readRecoveryReadiness({ organizationId: membership.organization.id,
       userId: session.user.id, role: membership.role }, incidentId), { headers });
   } catch (e) {
-    const code = e instanceof Error && /^RECOVERY_[A-Z_]+$/.test(e.message) ? e.message : "RECOVERY_READINESS_UNAVAILABLE";
+    const code = e instanceof Error && /^(RECOVERY_|INCIDENT_ACCESS_)[A-Z_]+$/.test(e.message) ? e.message : "RECOVERY_READINESS_UNAVAILABLE";
     return NextResponse.json({ code, managedRecoveryVerified: false },
       { status: /DENIED/.test(code) ? 403 : /NOT_FOUND/.test(code) ? 404 : /INVALID/.test(code) ? 400 : 503, headers });
   }

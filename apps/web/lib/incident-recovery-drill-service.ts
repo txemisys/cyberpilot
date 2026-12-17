@@ -1,5 +1,6 @@
 import { db, type Prisma } from "@cyberpilot/database";
 import { buildRecoveryReadiness } from "./incident-recovery-readiness-domain";
+import { requireIncidentAccess } from "./incident-access-service";
 import type { IncidentActor } from "./incident-case-service";
 import {
   createRecoveryDrill, applyRecoveryCommand, verifyRecoveryHistory,
@@ -169,6 +170,7 @@ export async function createPersistedRecoveryDrill(actor: IncidentActor, input: 
   const requestDigest = recoveryDigest(input);
   return db.$transaction(async tx => {
     await authorize(tx, actor, input.incidentId, true);
+    await requireIncidentAccess(tx, actor, input.incidentId, "RECOVERY_MUTATION");
     const history = await load(tx, actor, input.incidentId, input.drillId);
     const previous = replay(history.entries, input.commandId, actor, requestDigest);
     if (previous) return response(previous, true);
@@ -191,6 +193,7 @@ export async function mutatePersistedRecoveryDrill(actor: IncidentActor, input: 
   const requestDigest = recoveryDigest(input);
   return db.$transaction(async tx => {
     await authorize(tx, actor, input.incidentId, true);
+    await requireIncidentAccess(tx, actor, input.incidentId, "RECOVERY_MUTATION");
     const history = await load(tx, actor, input.incidentId, input.drillId);
     const previous = replay(history.entries, input.commandId, actor, requestDigest);
     if (previous) return response(previous, true);
@@ -207,7 +210,10 @@ export async function mutatePersistedRecoveryDrill(actor: IncidentActor, input: 
 }
 export async function readPersistedRecoveryDrill(actor: IncidentActor,
   incidentId: string, drillId: string) {
-  return db.$transaction(tx => readRecoveryForRelease(tx, actor, incidentId, drillId),
+  return db.$transaction(async tx => {
+    await requireIncidentAccess(tx, actor, incidentId, "RECOVERY_DETAIL");
+    return readRecoveryForRelease(tx, actor, incidentId, drillId);
+  },
     { isolationLevel: "Serializable" });
 }
 export async function readRecoveryForRelease(tx: Prisma.TransactionClient, actor: IncidentActor,
@@ -227,7 +233,7 @@ export async function listPersistedRecoveryDrills(actor: IncidentActor,
       !Number.isSafeInteger(limit) || limit < 1 || limit > 25)
     fail("RECOVERY_PAGING_INVALID");
   return db.$transaction(async tx => {
-    await authorize(tx, actor, incidentId, false);
+    await requireIncidentAccess(tx, actor, incidentId, "RECOVERY_DETAIL");
     const roots = await tx.auditEvent.findMany({
       where: { organizationId: actor.organizationId, resourceType,
         action: "RECOVERY_CREATE", metadata: { path: ["snapshot", "incidentId"], equals: incidentId } },
@@ -268,7 +274,7 @@ export async function listPersistedRecoveryDrills(actor: IncidentActor,
  * A partially read inventory never becomes a complete readiness claim. */
 export async function readRecoveryReadiness(actor: IncidentActor, incidentId: string) {
   return db.$transaction(async tx => {
-    await authorize(tx, actor, incidentId, false);
+    await requireIncidentAccess(tx, actor, incidentId, "RECOVERY_SUMMARY");
     const roots = await tx.auditEvent.findMany({
       where: { organizationId: actor.organizationId, resourceType, action: "RECOVERY_CREATE",
         metadata: { path: ["snapshot", "incidentId"], equals: incidentId } },

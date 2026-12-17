@@ -12,7 +12,7 @@ const headers = {
 };
 function errorResponse(error: unknown) {
   const code = error instanceof Error &&
-    /^ASSURANCE_IMPORT_[A-Z_]+$/.test(error.message)
+    /^(ASSURANCE_IMPORT_|INCIDENT_ACCESS_)[A-Z_]+$/.test(error.message)
     ? error.message : "ASSURANCE_IMPORT_UNAVAILABLE";
   const status = code.includes("DENIED") ? 403 :
     code.includes("NOT_FOUND") ? 404 :
@@ -89,3 +89,4 @@ export async function GET(req: NextRequest, context: Context) {
       user, incidentId, Number(offset), Number(limit)), { headers });
   } catch (error) { return errorResponse(error); }
 }
+

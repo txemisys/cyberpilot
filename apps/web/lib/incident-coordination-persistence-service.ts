@@ -1,4 +1,6 @@
 import { db, type Prisma } from "@cyberpilot/database";
+import type { AccessOperation } from "./incident-access-matrix";
+import { requireIncidentAccess } from "./incident-access-service";
 import type { IncidentActor } from "./incident-case-service";
 import {
   coordinationDigest, verifyCoordinationHistory, coordinationAuditExport,
@@ -12,6 +14,16 @@ export class CoordinationPersistenceError extends Error {
 const fail = (code: string): never => { throw new CoordinationPersistenceError(code); };
 const id = (value: unknown): value is string => typeof value === "string" &&
   /^[A-Za-z0-9][A-Za-z0-9_.:-]{3,127}$/.test(value);
+async function requireCoordinationAccess(tx: Prisma.TransactionClient, actor: IncidentActor,
+  incidentId: string, operation: AccessOperation) {
+  try { return await requireIncidentAccess(tx, actor, incidentId, operation); }
+  catch (e) {
+    const code = e instanceof Error ? e.message : "";
+    if (code.includes("DENIED")) return fail("COORDINATION_ROLE_DENIED");
+    if (code.includes("NOT_FOUND")) return fail("COORDINATION_INCIDENT_NOT_FOUND");
+    return fail("COORDINATION_ACCESS_CORRUPT");
+  }
+}
 const maxHistory = 10000;
 type Stored = NonNullable<Awaited<ReturnType<
   typeof db.incidentCoordinationRecord.findFirst>>>;
@@ -102,27 +114,25 @@ export async function readCoordination<T>(
   actor: IncidentActor, recordId: string,
   kind: CoordinationKind,
 ) {
-  await authorizeCoordination(actor);
-  if (!id(recordId)) fail("COORDINATION_RECORD_ID_INVALID");
-  const record = await db.incidentCoordinationRecord.findFirst({
-    where: { id: recordId, organizationId: actor.organizationId, kind },
-  });
-  if (!record) fail("COORDINATION_RECORD_NOT_FOUND");
-  const snapshot = unpack<T>(record!);
-  await checkIncidentMembership(actor, snapshot.incidentId);
-  const rows = await db.incidentCoordinationEvent.findMany({
-    where: { organizationId: actor.organizationId, recordId },
-    orderBy: { revision: "asc" }, take: maxHistory + 1,
-  });
-  if (rows.length > maxHistory)
-    fail("COORDINATION_AUDIT_TOO_LONG");
-  const events = rows.map(row => unpackEvent(
-    row, snapshot as CoordinationEnvelope<unknown>));
-  const failures = verifyCoordinationHistory(snapshot, events);
-  if (failures.length)
-    fail("COORDINATION_AUDIT_CORRUPT:" + failures.join(","));
-  return { snapshot, events };
+  return db.$transaction(async tx => {
+    if (!id(recordId)) fail("COORDINATION_RECORD_ID_INVALID");
+    const record = await tx.incidentCoordinationRecord.findFirst({
+      where: { id: recordId, organizationId: actor.organizationId, kind },
+    });
+    if (!record) return fail("COORDINATION_RECORD_NOT_FOUND");
+    const snapshot = unpack<T>(record);
+    await requireCoordinationAccess(tx, actor, snapshot.incidentId, "COORDINATION_DETAIL");
+    const rows = await tx.incidentCoordinationEvent.findMany({
+      where: { organizationId: actor.organizationId, recordId },
+      orderBy: { revision: "asc" }, take: maxHistory + 1,
+    });
+    if (rows.length > maxHistory) return fail("COORDINATION_AUDIT_TOO_LONG");
+    const events = rows.map(row => unpackEvent(row, snapshot as CoordinationEnvelope<unknown>));
+    if (verifyCoordinationHistory(snapshot, events).length) return fail("COORDINATION_AUDIT_CORRUPT");
+    return { snapshot, events };
+  }, { isolationLevel: "Serializable" });
 }
+
 export async function createPersistedCoordination<T>(
   actor: IncidentActor,
   snapshot: CoordinationEnvelope<T>,
@@ -137,6 +147,7 @@ export async function createPersistedCoordination<T>(
   const incident = await checkIncidentMembership(actor, snapshot.incidentId);
   return db.$transaction(async tx => {
     await authorizeCoordinationTransaction(tx, actor);
+    await requireCoordinationAccess(tx, actor, snapshot.incidentId, "COORDINATION_MUTATION");
     const current = await tx.guidedIncidentCase.findFirst({
       where: { organizationId: actor.organizationId, id: snapshot.incidentId },
       select: { revision: true, snapshotDigest: true },
@@ -194,6 +205,7 @@ export async function mutatePersistedCoordination<T>(
   if (duplicate) fail("COORDINATION_COMMAND_REPLAY");
   return db.$transaction(async tx => {
     await authorizeCoordinationTransaction(tx, actor);
+    await requireCoordinationAccess(tx, actor, previous.snapshot.incidentId, "COORDINATION_MUTATION");
     const incident = await tx.guidedIncidentCase.findFirst({
       where: { organizationId: actor.organizationId,
         id: previous.snapshot.incidentId },
@@ -222,31 +234,40 @@ export async function listCoordinationRecords(
   actor: IncidentActor, incidentId: string, kind: CoordinationKind,
   offset = 0, limit = 30,
 ) {
-  await authorizeCoordination(actor);
-  await checkIncidentMembership(actor, incidentId);
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000 ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
     fail("COORDINATION_PAGING_INVALID");
-  const where = { organizationId: actor.organizationId, incidentId, kind };
-  const [records, total] = await Promise.all([
-    db.incidentCoordinationRecord.findMany({
-      where, orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
-      skip: offset, take: limit,
-    }),
-    db.incidentCoordinationRecord.count({ where }),
-  ]);
-  return {
-    data: records.map(row => unpack(row)),
-    total, nextOffset: offset + records.length < total ?
-      offset + records.length : null,
-    externalWrites: 0 as const,
-  };
+  return db.$transaction(async tx => {
+    await requireCoordinationAccess(tx, actor, incidentId, "COORDINATION_DETAIL");
+    const where = { organizationId: actor.organizationId, incidentId, kind };
+    const [records, total] = await Promise.all([
+      tx.incidentCoordinationRecord.findMany({ where, orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+        skip: offset, take: limit }),
+      tx.incidentCoordinationRecord.count({ where }),
+    ]);
+    return { data: records.map(row => unpack(row)), total,
+      nextOffset: offset + records.length < total ? offset + records.length : null,
+      externalWrites: 0 as const };
+  }, { isolationLevel: "Serializable" });
 }
 export async function exportCoordinationAudit<T>(
   actor: IncidentActor, recordId: string, kind: CoordinationKind,
 ) {
-  const result = await readCoordination<T>(actor, recordId, kind);
-  return coordinationAuditExport(result.snapshot, result.events);
+  return db.$transaction(async tx => {
+    if (!id(recordId)) return fail("COORDINATION_RECORD_ID_INVALID");
+    const record = await tx.incidentCoordinationRecord.findFirst({
+      where: { id: recordId, kind, organizationId: actor.organizationId },
+    });
+    if (!record) return fail("COORDINATION_RECORD_NOT_FOUND");
+    const snapshot = unpack<T>(record);
+    await requireCoordinationAccess(tx, actor, snapshot.incidentId, "COORDINATION_EXPORT");
+    const rows = await tx.incidentCoordinationEvent.findMany({ where: { organizationId: actor.organizationId, recordId },
+      orderBy: { revision: "asc" }, take: maxHistory + 1 });
+    if (rows.length > maxHistory) return fail("COORDINATION_AUDIT_TOO_LONG");
+    const events = rows.map(row => unpackEvent(row, snapshot as CoordinationEnvelope<unknown>));
+    if (verifyCoordinationHistory(snapshot, events).length) return fail("COORDINATION_AUDIT_CORRUPT");
+    return coordinationAuditExport(snapshot, events);
+  }, { isolationLevel: "Serializable" });
 }
 
 

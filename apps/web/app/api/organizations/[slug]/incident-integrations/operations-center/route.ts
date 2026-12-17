@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireOrganizationAccess } from
   "../../../../../../lib/organizations";
 import {
-  readIncidentOperationsCenter, exportIncidentOperationsCenter,
+  readIncidentOperationsCenter, exportIncidentOperationsCenter, readIncidentOperationsSummary,
 } from "../../../../../../lib/incident-operations-center-service";
 type Context = { params: Promise<{ slug: string }> };
 const headers = { "Cache-Control": "private, no-store",
@@ -53,11 +53,11 @@ export async function GET(req: NextRequest, context: Context) {
           "X-Operations-Digest": exported.digest },
       });
     }
-    return NextResponse.json(await readIncidentOperationsCenter(
-      actor, q.incidentId), { headers });
+    return NextResponse.json(membership.role === "AUDITOR" ? await readIncidentOperationsSummary(actor, q.incidentId) :
+      await readIncidentOperationsCenter(actor, q.incidentId), { headers });
   } catch (error) {
     const code = error instanceof Error &&
-      /^(OPERATIONS_|COORDINATION_)/.test(error.message) ?
+      /^(OPERATIONS_|COORDINATION_|INCIDENT_ACCESS_)/.test(error.message) ?
         error.message : "OPERATIONS_SERVICE_UNAVAILABLE";
     const status = /DENIED|MEMBERSHIP|ROLE/.test(code) ? 403 :
       /NOT_FOUND/.test(code) ? 404 :
@@ -70,3 +70,4 @@ export async function POST() { return denied("OPERATIONS_READ_ONLY", 405); }
 export async function PUT() { return denied("OPERATIONS_READ_ONLY", 405); }
 export async function PATCH() { return denied("OPERATIONS_READ_ONLY", 405); }
 export async function DELETE() { return denied("OPERATIONS_READ_ONLY", 405); }
+

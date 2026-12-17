@@ -15,7 +15,7 @@ const id = (v: unknown): v is string => typeof v === "string" &&
   /^[A-Za-z0-9][A-Za-z0-9_.:-]{3,127}$/.test(v);
 function fail(code: string): never { throw Error(code); }
 function errorResponse(e: unknown) {
-  const code = e instanceof Error && /^RECOVERY_[A-Z_]+$/.test(e.message)
+  const code = e instanceof Error && /^(RECOVERY_|INCIDENT_ACCESS_)[A-Z_]+$/.test(e.message)
     ? e.message : "RECOVERY_UNAVAILABLE";
   const status = /DENIED/.test(code) ? 403 : /NOT_FOUND/.test(code) ? 404 :
     /CONFLICT/.test(code) ? 409 : /CORRUPT|UNAVAILABLE/.test(code) ? 503 : 400;
