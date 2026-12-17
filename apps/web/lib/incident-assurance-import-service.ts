@@ -51,12 +51,23 @@ export type AssuranceImportReceipt = {
   providerEffectsVerified: false;
   digest: string;
 };
-function receiptFromMetadata(value: unknown): AssuranceImportReceipt {
+function receiptFromMetadata(value: unknown, context: {
+  organizationId: string; incidentReference: string; actorUserId: string | null;
+  occurredAt: Date;
+}): AssuranceImportReceipt {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return fail("ASSURANCE_IMPORT_RECEIPT_CORRUPT");
   const r = value as AssuranceImportReceipt;
   if (r.schema !== "cyberpilot.assurance.import.receipt.v1" ||
       ![1, 2].includes(r.verifierVersion) ||
+      !id(r.attemptId) || !/^[a-f0-9]{64}$/.test(r.actorReference) ||
+      r.incidentReference !== context.incidentReference ||
+      (context.actorUserId !== null && (!id(context.actorUserId) ||
+        r.actorReference !== assuranceHash([context.organizationId, context.actorUserId]))) ||
+      r.checkedAt !== context.occurredAt.toISOString() ||
+      r.result?.checkedAt !== r.checkedAt ||
+      !Number.isSafeInteger(r.incidentRevision) || r.incidentRevision < 1 ||
+      !/^[a-f0-9]{64}$/.test(r.inputDigest) ||
       (r.verifierVersion === 2 && (!r.attestation ||
         r.attestation.providerEffectsVerified !== false ||
         r.attestation.manifestDigest !== r.result?.manifestDigest ||
@@ -105,10 +116,11 @@ export async function recordAssuranceImport(actor: IncidentActor, input: {
       where: { organizationId: actor.organizationId, resourceType,
         action, resourceId: incidentReference,
         metadata: { path: ["attemptId"], equals: input.attemptId } },
-      select: { metadata: true, actorUserId: true },
+      select: { metadata: true, actorUserId: true, occurredAt: true },
     });
     if (old) {
-      const receipt = receiptFromMetadata(old.metadata);
+      const receipt = receiptFromMetadata(old.metadata, { organizationId: actor.organizationId,
+        incidentReference, actorUserId: old.actorUserId, occurredAt: old.occurredAt });
       if (old.actorUserId !== actor.userId ||
           receipt.inputDigest !== inputDigest ||
           receipt.incidentRevision !== incident.revision ||
@@ -135,6 +147,7 @@ export async function recordAssuranceImport(actor: IncidentActor, input: {
     };
     const receipt: AssuranceImportReceipt = { ...base, digest: assuranceHash(base) };
     await tx.auditEvent.create({ data: {
+      id: assuranceHash([resourceType, incidentReference, input.attemptId]),
       organizationId: actor.organizationId, actorType: "USER",
       actorUserId: actor.userId, action, resourceType,
       resourceId: incidentReference, occurredAt: new Date(checkedAt),
@@ -150,16 +163,21 @@ export async function listAssuranceImportReceipts(actor: IncidentActor,
     fail("ASSURANCE_IMPORT_PAGING_INVALID");
   return db.$transaction(async tx => {
     await scope(tx, actor, incidentId, false);
+    const incidentReference = reference(actor.organizationId, incidentId);
     const where = { organizationId: actor.organizationId, resourceType,
-      action, resourceId: reference(actor.organizationId, incidentId) };
+      action, resourceId: incidentReference };
     const rows = await tx.auditEvent.findMany({
       where, orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
-      skip: offset, take: limit + 1, select: { metadata: true },
+      skip: offset, take: limit + 1, select: { metadata: true, actorUserId: true, occurredAt: true },
     });
     return {
-      receipts: rows.slice(0, limit).map(row => receiptFromMetadata(row.metadata)),
+      receipts: rows.slice(0, limit).map(row => receiptFromMetadata(row.metadata, {
+        organizationId: actor.organizationId, incidentReference,
+        actorUserId: row.actorUserId, occurredAt: row.occurredAt,
+      })),
       nextOffset: rows.length > limit ? offset + limit : null,
       providerEffectsVerified: false as const,
     };
   }, { isolationLevel: "Serializable" });
 }
+

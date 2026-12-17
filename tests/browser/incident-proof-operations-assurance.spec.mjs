@@ -188,6 +188,22 @@ test("provider proof register, unified operations and unsigned assurance export"
     const unchanged = await page.request.get(recoveryUrl);
     expect((await unchanged.json()).digest).toBe(exported.digest);
 
+    const indexUrl = api + "/incident-integrations/recovery-drill?incidentId=" +
+      encodeURIComponent(incident.id);
+    const index = await page.request.get(indexUrl);
+    expect(index.ok()).toBeTruthy();
+    const list = await index.json();
+    expect(list.drills).toHaveLength(1);
+    expect(list.drills[0].id).toBe("drill-" + stamp);
+    expect(list.drills[0].state).toBe("COMPLETED");
+    expect(list.drills[0].digest).toBe(exported.digest);
+    expect(list.nextOffset).toBeNull();
+    await page.goto(root + "/incident-recovery-drill");
+    await page.getByLabel("Incidente de recuperación").fill(incident.id);
+    await page.getByRole("button", { name: "Buscar expedientes del incidente" }).click();
+    await page.getByRole("button", { name: "drill-" + stamp, exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Estado: COMPLETED" })).toBeVisible();
+
     const mutationAttempt = await page.request.post(api +
       "/incident-integrations/assurance-bundle", {
       data: { operation: "WIPE" },

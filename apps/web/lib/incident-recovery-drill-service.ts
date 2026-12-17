@@ -213,3 +213,49 @@ export async function readPersistedRecoveryDrill(actor: IncidentActor,
     return exportRecoveryDrill(history.tip.snapshot, history.entries.map(e => e.event));
   }, { isolationLevel: "Serializable" });
 }
+
+
+/** Discover drill IDs by incident without exposing other tenant records or
+ * presenting a root row as the current state. Each returned tip is replayed. */
+export async function listPersistedRecoveryDrills(actor: IncidentActor,
+  incidentId: string, offset = 0, limit = 20) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000 ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 25)
+    fail("RECOVERY_PAGING_INVALID");
+  return db.$transaction(async tx => {
+    await authorize(tx, actor, incidentId, false);
+    const roots = await tx.auditEvent.findMany({
+      where: { organizationId: actor.organizationId, resourceType,
+        action: "RECOVERY_CREATE", metadata: { path: ["snapshot", "incidentId"], equals: incidentId } },
+      orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+      skip: offset, take: limit + 1,
+      select: { id: true, resourceId: true, metadata: true, occurredAt: true, actorUserId: true },
+    });
+    const drills = [];
+    const seen = new Set<string>();
+    for (const row of roots.slice(0, limit)) {
+      const root = unpack(row.metadata);
+      const drillId = root.snapshot.id;
+      const resourceId = resource(actor, incidentId, drillId);
+      if (root.snapshot.organizationId !== actor.organizationId ||
+          root.snapshot.incidentId !== incidentId || root.event.action !== "CREATE" ||
+          root.event.revision !== 1 || root.snapshot.revision !== 1 ||
+          row.resourceId !== resourceId || row.actorUserId !== root.event.actorId ||
+          row.occurredAt.toISOString() !== root.event.at || seen.has(drillId))
+        fail("RECOVERY_HISTORY_CORRUPT");
+      seen.add(drillId);
+      const history = await load(tx, actor, incidentId, drillId);
+      if (!history.tip || history.entries[0]?.digest !== root.digest)
+        return fail("RECOVERY_HISTORY_CORRUPT");
+      const detail = exportRecoveryDrill(history.tip.snapshot, history.entries.map(entry => entry.event));
+      const snapshot = detail.snapshot;
+      drills.push({ id: snapshot.id, state: snapshot.state, revision: snapshot.revision,
+        environment: snapshot.environment, objective: snapshot.objective,
+        operatorId: snapshot.operatorId, createdAt: snapshot.createdAt, updatedAt: snapshot.updatedAt,
+        metrics: detail.metrics, digest: detail.digest });
+    }
+    return { schema: "cyberpilot.incident.recovery.index.v1" as const,
+      incidentId, offset, limit, nextOffset: roots.length > limit ? offset + limit : null,
+      drills, managedRecoveryVerified: false as const, providerWrites: 0 as const };
+  }, { isolationLevel: "Serializable" });
+}

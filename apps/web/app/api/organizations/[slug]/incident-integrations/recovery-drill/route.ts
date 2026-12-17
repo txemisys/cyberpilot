@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireOrganizationAccess } from "../../../../../../lib/organizations";
 import {
   createPersistedRecoveryDrill, mutatePersistedRecoveryDrill,
-  readPersistedRecoveryDrill,
+  readPersistedRecoveryDrill, listPersistedRecoveryDrills,
 } from "../../../../../../lib/incident-recovery-drill-service";
 import type {
   RecoveryAction, RecoveryObjective, RecoveryEnvironment,
@@ -101,6 +101,19 @@ function action(value: unknown): RecoveryAction {
 export async function GET(req: NextRequest, context: Context) {
   try {
     const user = await actor(context);
+    const params = req.nextUrl.searchParams;
+    if (!params.has("drillId")) {
+      for (const key of params.keys()) {
+        if (!["incidentId", "offset", "limit"].includes(key) || params.getAll(key).length !== 1)
+          fail("RECOVERY_QUERY_INVALID");
+      }
+      const incidentId = params.get("incidentId");
+      const offset = params.get("offset") ?? "0", limit = params.get("limit") ?? "20";
+      if (!id(incidentId) || !/^\d+$/.test(offset) || !/^\d+$/.test(limit))
+        return fail("RECOVERY_QUERY_INVALID");
+      return NextResponse.json(await listPersistedRecoveryDrills(user, incidentId,
+        Number(offset), Number(limit)), { headers });
+    }
     const q = query(req);
     return NextResponse.json(await readPersistedRecoveryDrill(user, q.incidentId, q.drillId), { headers });
   } catch (e) { return errorResponse(e); }
@@ -132,3 +145,4 @@ export async function POST(req: NextRequest, context: Context) {
     }), { headers });
   } catch (e) { return errorResponse(e); }
 }
+

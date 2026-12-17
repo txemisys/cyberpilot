@@ -17,6 +17,16 @@ type RecoveryDetail = {
   managedRecoveryVerified: false;
   digest: string;
 };
+type RecoveryIndex = {
+  schema: "cyberpilot.incident.recovery.index.v1";
+  incidentId: string;
+  offset: number;
+  nextOffset: number | null;
+  drills: Array<Pick<RecoveryDrill, "id" | "state" | "revision" | "environment" | "objective" |
+    "operatorId" | "createdAt" | "updatedAt"> & { metrics: RecoveryMetrics; digest: string }>;
+  managedRecoveryVerified: false;
+  providerWrites: 0;
+};
 const validId = (v: string) => /^[A-Za-z0-9][A-Za-z0-9_.:-]{3,127}$/.test(v);
 const validDigest = (v: string) => /^[a-f0-9]{64}$/.test(v);
 const tiers: RecoveryTier[] = ["CRITICAL", "IMPORTANT", "STANDARD"];
@@ -78,6 +88,7 @@ export function IncidentRecoveryDrillWorkspace({ slug, userId, canWrite }: {
 }) {
   const [incidentId, setIncidentId] = useState("");
   const [drillId, setDrillId] = useState("");
+  const [index, setIndex] = useState<RecoveryIndex | null>(null);
   const [detail, setDetail] = useState<RecoveryDetail | null>(null);
   const [tier, setTier] = useState<RecoveryTier>("CRITICAL");
   const [rpo, setRpo] = useState("15");
@@ -121,6 +132,40 @@ export function IncidentRecoveryDrillWorkspace({ slug, userId, canWrite }: {
         data.snapshot.id !== drillId.trim()) throw Error("RECOVERY_RESPONSE_INVALID");
     setDetail(data);
   }
+  async function list(offset = 0) {
+    if (!validId(incidentId.trim()) || busy) return;
+    setBusy(true); setError(""); setStatus("");
+    try {
+      const data = await request(endpoint + "?" + new URLSearchParams({
+        incidentId: incidentId.trim(), offset: String(offset), limit: "20",
+      })) as RecoveryIndex;
+      if (data?.schema !== "cyberpilot.incident.recovery.index.v1" ||
+          data.incidentId !== incidentId.trim() || data.offset !== offset ||
+          !Array.isArray(data.drills) || data.drills.length > 20 ||
+          data.managedRecoveryVerified !== false || data.providerWrites !== 0 ||
+          data.drills.some(row => !validId(row.id) || !validDigest(row.digest) ||
+            !Number.isSafeInteger(row.revision) || row.metrics?.managedRecoveryVerified !== false))
+        throw Error("RECOVERY_INDEX_INVALID");
+      setIndex(data);
+      setStatus(data.drills.length ? "Expedientes encontrados y verificados." : "No hay expedientes en esta página.");
+    } catch (e) {
+      setIndex(null);
+      setError(e instanceof Error ? e.message : "RECOVERY_INDEX_FAILED");
+    } finally { setBusy(false); }
+  }
+  async function selectDrill(id: string) {
+    if (busy || !validId(id)) return;
+    reset(); setDrillId(id); setBusy(true);
+    try {
+      const data = await request(endpoint + "?" + new URLSearchParams({
+        incidentId: incidentId.trim(), drillId: id,
+      }));
+      if (!isDetail(data) || data.snapshot.id !== id || data.snapshot.incidentId !== incidentId.trim())
+        throw Error("RECOVERY_RESPONSE_INVALID");
+      setDetail(data); setStatus("Expediente verificado y cargado.");
+    } catch (e) { setError(e instanceof Error ? e.message : "RECOVERY_READ_FAILED"); }
+    finally { setBusy(false); }
+  }
   async function load() {
     if (!scopeValid || busy) return;
     setBusy(true); setError(""); setStatus("");
@@ -135,6 +180,7 @@ export function IncidentRecoveryDrillWorkspace({ slug, userId, canWrite }: {
       await request(command.path, { method: "POST",
         headers: { "Content-Type": "application/json" }, body: command.body });
       setRetry(null);
+      setIndex(null);
       await refresh(command.path);
       setStatus("Cambio registrado y expediente actualizado.");
       setReferenceDigest(""); setObservationAt(""); setNote("");
@@ -193,8 +239,26 @@ export function IncidentRecoveryDrillWorkspace({ slug, userId, canWrite }: {
       No ejecuta backups ni restaura sistemas externos.</p>
     <label>Incidente de recuperación
       <input value={incidentId} maxLength={128} disabled={busy}
-        onChange={e => { setIncidentId(e.target.value); reset(); }} />
+        onChange={e => { setIncidentId(e.target.value); setDrillId(""); setIndex(null); reset(); }} />
     </label>
+    <button type="button" disabled={!validId(incidentId.trim()) || busy}
+      onClick={() => void list()}>Buscar expedientes del incidente</button>
+    {index && <section aria-label="Listado de expedientes de recuperación">
+      <h2>Ensayos registrados</h2>
+      {index.drills.length === 0 ? <p>No hay expedientes en esta página.</p> :
+        <table><thead><tr><th>Expediente</th><th>Estado</th><th>Entorno</th>
+          <th>RPO</th><th>RTO</th><th>Último cambio</th></tr></thead>
+          <tbody>{index.drills.map(row => <tr key={row.id}>
+            <td><button type="button" disabled={busy} onClick={() => void selectDrill(row.id)}>
+              {row.id}</button></td><td>{row.state} · r{row.revision}</td>
+            <td>{row.environment}</td><td>{measurement(row.metrics.rpo)}</td>
+            <td>{measurement(row.metrics.rto)}</td><td>{row.updatedAt}</td>
+          </tr>)}</tbody></table>}
+      <button type="button" disabled={busy || index.offset === 0}
+        onClick={() => void list(Math.max(0, index.offset - 20))}>Página anterior</button>
+      <button type="button" disabled={busy || index.nextOffset === null}
+        onClick={() => { if (index.nextOffset !== null) void list(index.nextOffset); }}>Página siguiente</button>
+    </section>}
     <label>Identificador del expediente de recuperación
       <input value={drillId} maxLength={128} disabled={busy}
         onChange={e => { setDrillId(e.target.value); reset(); }} />
@@ -270,3 +334,4 @@ export function IncidentRecoveryDrillWorkspace({ slug, userId, canWrite }: {
     </article>}
   </section>;
 }
+
