@@ -232,6 +232,13 @@ test("provider proof register, unified operations and unsigned assurance export"
     expect(releasePreview.scope.source.signatureStatus).toBe("UNSIGNED");
     expect(releasePreview.scope.source.trustCurrent).toBe(true);
     expect(releasePreview.blockers).toEqual([]);
+    expect(releasePreview.scope.source.reconciliationStatus).toBe("MATCH");
+    const reconciliationUrl = api + "/incident-integrations/assurance-reconciliation?" + new URLSearchParams({
+      incidentId: incident.id, attemptId: "receipt-" + stamp,
+    });
+    const reconciled = await page.request.get(reconciliationUrl);
+    expect(reconciled.ok()).toBeTruthy();
+    expect((await reconciled.json()).reconciliation.status).toBe("MATCH");
     const releaseInput = { operation: "REQUEST", incidentId: incident.id, releaseId: "release-" + stamp,
       commandId: "release-request-" + stamp, selection, scopeDigest: releasePreview.scopeDigest,
       reason: "Reconcile the imported local assurance record", lifetimeMinutes: 30 };
@@ -255,6 +262,17 @@ test("provider proof register, unified operations and unsigned assurance export"
     await page.getByRole("button", { name: gate.snapshot.id + " (propia)", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Autorización: REQUESTED" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Aprobar independientemente" })).toBeDisabled();
+    const extraProof = await page.request.post(api + "/incident-integrations/provider-proof", { data: {
+      operation: "CREATE", recordId: "proof-extra-" + stamp, commandId: "proof-extra-command-" + stamp,
+      incidentId: incident.id,
+    } });
+    expect(extraProof.ok()).toBeTruthy();
+    const reconciledAfter = await page.request.get(reconciliationUrl);
+    expect(reconciledAfter.ok()).toBeTruthy();
+    const comparison = await reconciledAfter.json();
+    expect(comparison.incidentMatches).toBe(true);
+    expect(comparison.reconciliation.status).toBe("DRIFT");
+    expect(comparison.reconciliation.counts.ADDED).toBe(1);
     const changed = await page.request.post(commandUrl, { data: {
       operation: "UPDATE", incidentId: incident.id, expectedRevision: incident.revision,
       kind: "COMMENT", reason: "A new incident revision makes the previous release stale",

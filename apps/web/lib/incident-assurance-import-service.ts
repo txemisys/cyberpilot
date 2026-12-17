@@ -4,8 +4,10 @@ import {
   parseAndVerifyAssurance, ASSURANCE_IMPORT_MAX_BYTES,
   type AssuranceImportResult,
 } from "./incident-assurance-import-domain";
-import { assuranceHash } from "./incident-assurance-bundle-domain";
+import { assuranceHash, type AssuranceManifest } from "./incident-assurance-bundle-domain";
 import { verifyAssuranceAttestation, type AttestationResult } from "./incident-assurance-attestation-domain";
+import { captureImportedCustodyInventory, verifyCustodyInventory,
+  type CustodyInventory } from "./incident-assurance-reconciliation-domain";
 import { loadAssuranceTrustStore } from "./incident-assurance-trust-store";
 
 const id = (v: unknown): v is string => typeof v === "string" &&
@@ -46,7 +48,8 @@ export type AssuranceImportReceipt = {
   result: AssuranceImportResult;
   attestation?: AttestationResult;
   trustStoreDigest?: string;
-  verifierVersion: 1 | 2 | 3;
+  verifierVersion: 1 | 2 | 3 | 4;
+  inventory?: CustodyInventory | null;
   sourceIncidentRevision?: number | null;
   sourceIncidentDigest?: string | null;
   persisted: true;
@@ -61,7 +64,7 @@ function receiptFromMetadata(value: unknown, context: {
     return fail("ASSURANCE_IMPORT_RECEIPT_CORRUPT");
   const r = value as AssuranceImportReceipt;
   if (r.schema !== "cyberpilot.assurance.import.receipt.v1" ||
-      ![1, 2, 3].includes(r.verifierVersion) ||
+      ![1, 2, 3, 4].includes(r.verifierVersion) ||
       !id(r.attemptId) || !/^[a-f0-9]{64}$/.test(r.actorReference) ||
       r.incidentReference !== context.incidentReference ||
       (context.actorUserId !== null && (!id(context.actorUserId) ||
@@ -74,11 +77,13 @@ function receiptFromMetadata(value: unknown, context: {
         r.attestation.providerEffectsVerified !== false ||
         r.attestation.manifestDigest !== r.result?.manifestDigest ||
         !/^[a-f0-9]{64}$/.test(r.trustStoreDigest ?? ""))) || r.persisted !== true ||
-      (r.verifierVersion === 3 && (
+      (r.verifierVersion >= 3 && (
         (r.sourceIncidentRevision !== null && (!Number.isSafeInteger(r.sourceIncidentRevision) ||
           Number(r.sourceIncidentRevision) < 1)) ||
         (r.sourceIncidentDigest !== null && !/^[a-f0-9]{64}$/.test(r.sourceIncidentDigest ?? "")) ||
         ((r.sourceIncidentRevision === null) !== (r.sourceIncidentDigest === null)))) ||
+      (r.verifierVersion === 4 && (r.inventory === undefined || r.inventory !== null &&
+        (!verifyCustodyInventory(r.inventory) || r.result?.status === "REJECTED"))) ||
       r.providerEffectsVerified !== false || !r.result ||
       r.result.providerEffectsVerified !== false ||
       r.result.signatureVerified !== false ||
@@ -142,12 +147,15 @@ export async function recordAssuranceImport(actor: IncidentActor, input: {
     });
     // Bind the verified manifest's declared incident revision and digest.
     // A valid historic manifest is not proof of the current incident revision.
+    let inventory: CustodyInventory | null = null;
     let sourceIncidentRevision: number | null = null;
     let sourceIncidentDigest: string | null = null;
     if (result.status !== "REJECTED") {
-      const manifest = JSON.parse(manifestRaw) as { sourceIncidentRevision: number; sourceIncidentDigest: string };
+      const manifest = JSON.parse(manifestRaw) as AssuranceManifest;
       sourceIncidentRevision = manifest.sourceIncidentRevision;
       sourceIncidentDigest = manifest.sourceIncidentDigest;
+      try { inventory = captureImportedCustodyInventory(manifest); }
+      catch { inventory = null; } // Incomplete inventories remain non-promotable.
     }
     const signature = verifyAssuranceAttestation({
       attestation, verification: result, organizationId: actor.organizationId,
@@ -158,7 +166,7 @@ export async function recordAssuranceImport(actor: IncidentActor, input: {
       attemptId: input.attemptId, incidentReference, actorReference,
       incidentRevision: incident.revision, checkedAt, inputDigest, result,
       attestation: signature, trustStoreDigest: trust.digest,
-      verifierVersion: 3 as const, sourceIncidentRevision, sourceIncidentDigest, persisted: true as const,
+      verifierVersion: 4 as const, sourceIncidentRevision, sourceIncidentDigest, inventory, persisted: true as const,
       providerEffectsVerified: false as const,
     };
     const receipt: AssuranceImportReceipt = { ...base, digest: assuranceHash(base) };

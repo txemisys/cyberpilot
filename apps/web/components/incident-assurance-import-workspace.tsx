@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { IncidentAssuranceReconciliationPanel } from "./incident-assurance-reconciliation-panel";
 import type { AssuranceImportReceipt } from "../lib/incident-assurance-import-service";
 
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -9,7 +10,7 @@ function receipt(value: unknown): value is AssuranceImportReceipt {
   if (!value || typeof value !== "object") return false;
   const r = value as AssuranceImportReceipt;
   return r.schema === "cyberpilot.assurance.import.receipt.v1" &&
-    [1, 2, 3].includes(r.verifierVersion) && r.persisted === true &&
+    [1, 2, 3, 4].includes(r.verifierVersion) && r.persisted === true &&
     r.providerEffectsVerified === false && !!r.result &&
     ["REJECTED", "INCOMPLETE", "CONSISTENT_UNSIGNED"].includes(r.result.status) &&
     Array.isArray(r.result.issues) && Array.isArray(r.result.sourceChecks) &&
@@ -141,7 +142,11 @@ export function IncidentAssuranceImportWorkspace({ slug, canWrite }: {
       Consultar historial</button>
     {error && <p role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}
-    {selected && <ReceiptDetails item={selected} />}
+    {selected && <>
+      <ReceiptDetails item={selected} />
+      <IncidentAssuranceReconciliationPanel key={selected.digest} slug={slug}
+        incidentId={incidentId.trim()} attemptId={selected.attemptId} />
+    </>}
     {items.length > 0 && <table><thead><tr><th>Fecha</th><th>Integridad</th>
       <th>Autenticidad</th><th>Detalle</th></tr></thead><tbody>
       {items.map(r => <tr key={r.attemptId}><td>{r.checkedAt}</td>

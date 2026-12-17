@@ -17,7 +17,7 @@ const dossier: ReleaseScope = { organizationId: org, incidentId, incidentRevisio
 const custody: ReleaseScope = { ...dossier, source: { kind: "CUSTODY_REVIEW", attemptId: "attempt-test",
   receiptDigest: sha, resultDigest: sha, manifestDigest: sha, receiptRevision: 1, sourceRevision: 1,
   sourceDigest: sha, signatureStatus: "UNSIGNED", consistency: "INCOMPLETE",
-  importerId: owner.userId, importerActive: true, trustCurrent: true } };
+  importerId: owner.userId, importerActive: true, trustCurrent: true, reconciliationStatus: "MATCH", reconciliationDigest: sha, currentInventoryDigest: sha } };
 const recovery: ReleaseScope = { ...dossier, source: { kind: "RECOVERY_RELEASE", drillId: "drill-test",
   drillDigest: sha, observationDigest: sha, operatorId: operator.userId, reviewerId: reviewer.userId,
   reviewAccepted: true, reviewerActive: true, environment: "CI_SIMULATED", rpoStatus: "MET", rtoStatus: "MET" } };

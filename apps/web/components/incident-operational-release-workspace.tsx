@@ -38,6 +38,7 @@ function Source({ scope }: { scope: ReleaseScope }) {
       <dt>Intento de importación</dt><dd>{s.attemptId}</dd>
       <dt>Consistencia</dt><dd>{s.consistency}</dd><dt>Atestación</dt><dd>{s.signatureStatus}</dd>
       <dt>Revisión declarada</dt><dd>{s.sourceRevision ?? "No registrada (reimportar)"}</dd>
+      <dt>Conciliación de fuentes actuales</dt><dd>{s.reconciliationStatus}</dd>
       <dt>Configuración de confianza vigente</dt><dd>{s.trustCurrent ? "Sí" : "No"}</dd>
     </>}
     {s.kind === "RECOVERY_RELEASE" && <>

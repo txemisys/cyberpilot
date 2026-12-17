@@ -248,3 +248,37 @@ export async function exportCoordinationAudit<T>(
   const result = await readCoordination<T>(actor, recordId, kind);
   return coordinationAuditExport(result.snapshot, result.events);
 }
+
+
+/** Bulk, same-transaction inventory for custody comparison; no independent
+ * transactions or unchecked snapshot digests can make a stale ledger appear current. */
+export async function readCoordinationInventoryForReconciliation(tx: Prisma.TransactionClient,
+  actor: IncidentActor, incidentId: string) {
+  const membership = await tx.membership.findFirst({ where: {
+    organizationId: actor.organizationId, userId: actor.userId,
+  }, select: { role: true } });
+  if (!membership || membership.role !== actor.role || !["OWNER", "ADMIN", "AUDITOR"].includes(membership.role))
+    return fail("COORDINATION_MEMBERSHIP_REVOKED");
+  const incident = await tx.guidedIncidentCase.findFirst({ where: {
+    id: incidentId, organizationId: actor.organizationId }, select: { id: true } });
+  if (!incident) return fail("COORDINATION_INCIDENT_NOT_FOUND");
+  const records = await tx.incidentCoordinationRecord.findMany({ where: {
+    organizationId: actor.organizationId, incidentId,
+  }, take: 201, orderBy: { id: "asc" } });
+  if (records.length > 200) return fail("COORDINATION_INVENTORY_LIMIT");
+  const snapshots = records.map(row => unpack<unknown>(row));
+  const rows = await tx.incidentCoordinationEvent.findMany({ where: {
+    organizationId: actor.organizationId, recordId: { in: snapshots.map(s => s.id) },
+  }, take: maxHistory + 1, orderBy: [{ recordId: "asc" }, { revision: "asc" }] });
+  if (rows.length > maxHistory) return fail("COORDINATION_AUDIT_TOO_LONG");
+  const byId = new Map(snapshots.map(snapshot => [snapshot.id, { snapshot, events: [] as CoordinationReceipt[] }]));
+  for (const row of rows) {
+    const entry = byId.get(row.recordId);
+    if (!entry) return fail("COORDINATION_AUDIT_CORRUPT");
+    entry.events.push(unpackEvent(row, entry.snapshot));
+  }
+  const entries = [...byId.values()];
+  for (const entry of entries) if (verifyCoordinationHistory(entry.snapshot, entry.events).length)
+    return fail("COORDINATION_AUDIT_CORRUPT");
+  return entries;
+}

@@ -17,7 +17,9 @@ export type ReleaseSource =
       sourceRevision: number | null; sourceDigest: string | null;
       signatureStatus: "UNSIGNED" | "UNTRUSTED" | "INVALID" | "VERIFIED_TRUSTED_KEY";
       consistency: "REJECTED" | "INCOMPLETE" | "CONSISTENT_UNSIGNED";
-      importerId: string | null; importerActive: boolean; trustCurrent: boolean }
+      importerId: string | null; importerActive: boolean; trustCurrent: boolean;
+      reconciliationStatus: "MATCH" | "DRIFT" | "NOT_CAPTURED";
+      reconciliationDigest: string; currentInventoryDigest: string }
   | { kind: "RECOVERY_RELEASE"; drillId: string; drillDigest: string;
       observationDigest: string; operatorId: string; reviewerId: string | null;
       reviewAccepted: boolean; reviewerActive: boolean; environment: "CI_SIMULATED" | "MANAGED";
@@ -95,7 +97,9 @@ export function validateReleaseScope(scope: ReleaseScope): string[] {
         ["UNSIGNED", "UNTRUSTED", "INVALID", "VERIFIED_TRUSTED_KEY"].includes(source.signatureStatus) &&
         ["REJECTED", "INCOMPLETE", "CONSISTENT_UNSIGNED"].includes(source.consistency) &&
         (source.importerId === null || releaseId(source.importerId)) &&
-        typeof source.importerActive === "boolean" && typeof source.trustCurrent === "boolean" ? [] : ["CUSTODY_SOURCE_INVALID"];
+        typeof source.importerActive === "boolean" && typeof source.trustCurrent === "boolean" &&
+        ["MATCH", "DRIFT", "NOT_CAPTURED"].includes(source.reconciliationStatus) &&
+        releaseSha(source.reconciliationDigest) && releaseSha(source.currentInventoryDigest) ? [] : ["CUSTODY_SOURCE_INVALID"];
     case "RECOVERY_RELEASE":
       return releaseId(source.drillId) && releaseSha(source.drillDigest) &&
         releaseSha(source.observationDigest) && releaseId(source.operatorId) &&
@@ -125,6 +129,7 @@ export function releaseBlockers(scope: ReleaseScope): string[] {
       if (source.signatureStatus === "INVALID" || source.signatureStatus === "UNTRUSTED")
         issues.push("ATTESTATION_NOT_TRUSTED");
       if (!source.trustCurrent) issues.push("TRUST_STORE_CHANGED");
+      if (source.reconciliationStatus !== "MATCH") issues.push("COORDINATION_INVENTORY_NOT_MATCHED");
       if (source.importerId === null || !source.importerActive) issues.push("IMPORTER_UNAVAILABLE");
       break;
     case "RECOVERY_RELEASE":

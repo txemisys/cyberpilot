@@ -5,6 +5,7 @@ import { auditIncident, incidentDigest, validateIncidentSnapshot,
 import { incidentEvidenceCeiling } from "./incident-boundary-policy";
 import { exportIncidentDossier } from "./incident-operations-domain";
 import { readAssuranceReceiptForRelease } from "./incident-assurance-import-service";
+import { reconcileAssuranceReceiptInTransaction } from "./incident-assurance-reconciliation-service";
 import { readRecoveryForRelease } from "./incident-recovery-drill-service";
 import { activeReleaseManager, createRelease, describeRelease, releaseBlockers, releaseHash,
   releaseId, releaseSelection, releaseSha, transitionRelease, verifyReleaseHistory,
@@ -78,12 +79,15 @@ async function resolveSource(tx: Tx, actor: IncidentActor, incidentId: string, s
     }
     case "CUSTODY_REVIEW": {
       const { receipt, importerId, trustCurrent } = await readAssuranceReceiptForRelease(tx, actor, incidentId, selection.attemptId);
+      const reconciliation = await reconcileAssuranceReceiptInTransaction(tx, actor, incidentId, receipt);
       const importer = await membership(tx, actor.organizationId, importerId);
       scope = { ...common, source: { ...selection, receiptDigest: receipt.digest,
         resultDigest: receipt.result.resultDigest, manifestDigest: receipt.result.manifestDigest,
         receiptRevision: receipt.incidentRevision, sourceRevision: receipt.sourceIncidentRevision ?? null,
         sourceDigest: receipt.sourceIncidentDigest ?? null, signatureStatus: receipt.attestation?.status ?? "UNSIGNED",
         consistency: receipt.result.status, importerId, trustCurrent,
+        reconciliationStatus: reconciliation.status, reconciliationDigest: reconciliation.digest,
+        currentInventoryDigest: reconciliation.currentDigest,
         importerActive: importerId !== null && activeReleaseManager(importer, actor.organizationId, importerId) } };
       break;
     }
