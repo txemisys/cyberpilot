@@ -9,7 +9,7 @@ function receipt(value: unknown): value is AssuranceImportReceipt {
   if (!value || typeof value !== "object") return false;
   const r = value as AssuranceImportReceipt;
   return r.schema === "cyberpilot.assurance.import.receipt.v1" &&
-    [1, 2].includes(r.verifierVersion) && r.persisted === true &&
+    [1, 2, 3].includes(r.verifierVersion) && r.persisted === true &&
     r.providerEffectsVerified === false && !!r.result &&
     ["REJECTED", "INCOMPLETE", "CONSISTENT_UNSIGNED"].includes(r.result.status) &&
     Array.isArray(r.result.issues) && Array.isArray(r.result.sourceChecks) &&
@@ -152,3 +152,4 @@ export function IncidentAssuranceImportWorkspace({ slug, canWrite }: {
       Más resultados</button>}
   </section>;
 }
+

@@ -19,8 +19,10 @@ export default async function IncidentRecoveryDrillPage({ params }: Props) {
       gestionada real ni autorizan acciones de proveedor.</p>
     <p><Link href={base + "/incident-assurance-bundle"}>Volver a assurance</Link>
       {" · "}<Link href={base + "/incident-operations-center"}>Centro operativo</Link></p>
+    <p><Link href={base + "/incident-operational-release"}>Liberación operativa y reconciliación</Link></p>
     {canRead ? <IncidentRecoveryDrillWorkspace slug={slug} userId={session.user.id}
       canWrite={canWrite} /> :
       <p role="alert">Acceso restringido a propietarios, administradores y auditores.</p>}
   </section></main>;
 }
+

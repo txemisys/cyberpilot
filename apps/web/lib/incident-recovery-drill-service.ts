@@ -206,12 +206,15 @@ export async function mutatePersistedRecoveryDrill(actor: IncidentActor, input: 
 }
 export async function readPersistedRecoveryDrill(actor: IncidentActor,
   incidentId: string, drillId: string) {
-  return db.$transaction(async tx => {
-    await authorize(tx, actor, incidentId, false);
-    const history = await load(tx, actor, incidentId, drillId);
-    if (!history.tip) return fail("RECOVERY_RECORD_NOT_FOUND");
-    return exportRecoveryDrill(history.tip.snapshot, history.entries.map(e => e.event));
-  }, { isolationLevel: "Serializable" });
+  return db.$transaction(tx => readRecoveryForRelease(tx, actor, incidentId, drillId),
+    { isolationLevel: "Serializable" });
+}
+export async function readRecoveryForRelease(tx: Prisma.TransactionClient, actor: IncidentActor,
+  incidentId: string, drillId: string) {
+  await authorize(tx, actor, incidentId, false);
+  const history = await load(tx, actor, incidentId, drillId);
+  if (!history.tip) return fail("RECOVERY_RECORD_NOT_FOUND");
+  return exportRecoveryDrill(history.tip.snapshot, history.entries.map(e => e.event));
 }
 
 

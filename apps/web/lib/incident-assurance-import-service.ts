@@ -46,7 +46,9 @@ export type AssuranceImportReceipt = {
   result: AssuranceImportResult;
   attestation?: AttestationResult;
   trustStoreDigest?: string;
-  verifierVersion: 1 | 2;
+  verifierVersion: 1 | 2 | 3;
+  sourceIncidentRevision?: number | null;
+  sourceIncidentDigest?: string | null;
   persisted: true;
   providerEffectsVerified: false;
   digest: string;
@@ -59,7 +61,7 @@ function receiptFromMetadata(value: unknown, context: {
     return fail("ASSURANCE_IMPORT_RECEIPT_CORRUPT");
   const r = value as AssuranceImportReceipt;
   if (r.schema !== "cyberpilot.assurance.import.receipt.v1" ||
-      ![1, 2].includes(r.verifierVersion) ||
+      ![1, 2, 3].includes(r.verifierVersion) ||
       !id(r.attemptId) || !/^[a-f0-9]{64}$/.test(r.actorReference) ||
       r.incidentReference !== context.incidentReference ||
       (context.actorUserId !== null && (!id(context.actorUserId) ||
@@ -68,10 +70,15 @@ function receiptFromMetadata(value: unknown, context: {
       r.result?.checkedAt !== r.checkedAt ||
       !Number.isSafeInteger(r.incidentRevision) || r.incidentRevision < 1 ||
       !/^[a-f0-9]{64}$/.test(r.inputDigest) ||
-      (r.verifierVersion === 2 && (!r.attestation ||
+      (r.verifierVersion >= 2 && (!r.attestation ||
         r.attestation.providerEffectsVerified !== false ||
         r.attestation.manifestDigest !== r.result?.manifestDigest ||
         !/^[a-f0-9]{64}$/.test(r.trustStoreDigest ?? ""))) || r.persisted !== true ||
+      (r.verifierVersion === 3 && (
+        (r.sourceIncidentRevision !== null && (!Number.isSafeInteger(r.sourceIncidentRevision) ||
+          Number(r.sourceIncidentRevision) < 1)) ||
+        (r.sourceIncidentDigest !== null && !/^[a-f0-9]{64}$/.test(r.sourceIncidentDigest ?? "")) ||
+        ((r.sourceIncidentRevision === null) !== (r.sourceIncidentDigest === null)))) ||
       r.providerEffectsVerified !== false || !r.result ||
       r.result.providerEffectsVerified !== false ||
       r.result.signatureVerified !== false ||
@@ -133,6 +140,15 @@ export async function recordAssuranceImport(actor: IncidentActor, input: {
       organizationId: actor.organizationId, incidentId: input.incidentId,
       allowInternalIdentifiers: true, checkedAt,
     });
+    // Bind the verified manifest's declared incident revision and digest.
+    // A valid historic manifest is not proof of the current incident revision.
+    let sourceIncidentRevision: number | null = null;
+    let sourceIncidentDigest: string | null = null;
+    if (result.status !== "REJECTED") {
+      const manifest = JSON.parse(manifestRaw) as { sourceIncidentRevision: number; sourceIncidentDigest: string };
+      sourceIncidentRevision = manifest.sourceIncidentRevision;
+      sourceIncidentDigest = manifest.sourceIncidentDigest;
+    }
     const signature = verifyAssuranceAttestation({
       attestation, verification: result, organizationId: actor.organizationId,
       incidentId: input.incidentId, checkedAt, trustKeys: trust.keys,
@@ -142,7 +158,7 @@ export async function recordAssuranceImport(actor: IncidentActor, input: {
       attemptId: input.attemptId, incidentReference, actorReference,
       incidentRevision: incident.revision, checkedAt, inputDigest, result,
       attestation: signature, trustStoreDigest: trust.digest,
-      verifierVersion: 2 as const, persisted: true as const,
+      verifierVersion: 3 as const, sourceIncidentRevision, sourceIncidentDigest, persisted: true as const,
       providerEffectsVerified: false as const,
     };
     const receipt: AssuranceImportReceipt = { ...base, digest: assuranceHash(base) };
@@ -181,3 +197,28 @@ export async function listAssuranceImportReceipts(actor: IncidentActor,
   }, { isolationLevel: "Serializable" });
 }
 
+
+/** Read a single receipt within the release authorization transaction. Legacy
+ * receipts remain readable but cannot be promoted without re-importing. */
+export async function readAssuranceReceiptForRelease(tx: Prisma.TransactionClient,
+  actor: IncidentActor, incidentId: string, attemptId: string) {
+  if (!id(attemptId)) fail("ASSURANCE_IMPORT_REQUEST_INVALID");
+  await scope(tx, actor, incidentId, false);
+  const incidentReference = reference(actor.organizationId, incidentId);
+  const rows = await tx.auditEvent.findMany({
+    where: { organizationId: actor.organizationId, resourceType, action, resourceId: incidentReference,
+      metadata: { path: ["attemptId"], equals: attemptId } },
+    take: 2, select: { metadata: true, actorUserId: true, occurredAt: true },
+  });
+  if (rows.length !== 1) return fail(rows.length ? "ASSURANCE_IMPORT_RECEIPT_CORRUPT" : "ASSURANCE_IMPORT_RECEIPT_NOT_FOUND");
+  const row = rows[0]!;
+  const receipt = receiptFromMetadata(row.metadata, { organizationId: actor.organizationId,
+    incidentReference, actorUserId: row.actorUserId, occurredAt: row.occurredAt });
+  const trust = loadAssuranceTrustStore(actor.organizationId);
+  const now = new Date().toISOString();
+  const activeKey = receipt.attestation?.status !== "VERIFIED_TRUSTED_KEY" ||
+    trust.keys.some(key => assuranceHash([actor.organizationId, key.keyId]) === receipt.attestation?.keyReference &&
+      key.revokedAt === null && key.notBefore <= now && key.notAfter > now);
+  return { receipt, importerId: row.actorUserId,
+    trustCurrent: receipt.trustStoreDigest === trust.digest && activeKey };
+}

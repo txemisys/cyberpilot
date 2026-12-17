@@ -220,5 +220,59 @@ test("provider proof register, unified operations and unsigned assurance export"
     const current = (await afterInvalid.json()).data.cases.find(x => x.id === incident.id);
     expect(current.revision).toBe(incident.revision);
 
+    // Bounded release permissions: verified source, separate reviewer, one-use scope.
+    const releaseUrl = api + "/incident-integrations/operational-release";
+    const selection = { kind: "CUSTODY_REVIEW", attemptId: "receipt-" + stamp };
+    const previewResponse = await page.request.post(releaseUrl, { data: {
+      operation: "PREVIEW", incidentId: incident.id, selection,
+    } });
+    expect(previewResponse.ok()).toBeTruthy();
+    const releasePreview = await previewResponse.json();
+    expect(releasePreview.scope.source.sourceRevision).toBe(incident.revision);
+    expect(releasePreview.scope.source.signatureStatus).toBe("UNSIGNED");
+    expect(releasePreview.scope.source.trustCurrent).toBe(true);
+    expect(releasePreview.blockers).toEqual([]);
+    const releaseInput = { operation: "REQUEST", incidentId: incident.id, releaseId: "release-" + stamp,
+      commandId: "release-request-" + stamp, selection, scopeDigest: releasePreview.scopeDigest,
+      reason: "Reconcile the imported local assurance record", lifetimeMinutes: 30 };
+    const releaseCreated = await page.request.post(releaseUrl, { data: releaseInput });
+    expect(releaseCreated.status()).toBe(201);
+    const gate = await releaseCreated.json();
+    expect(gate.snapshot.state).toBe("REQUESTED");
+    expect(gate.availability.canApprove).toBe(false);
+    const retriedRelease = await page.request.post(releaseUrl, { data: releaseInput });
+    expect(retriedRelease.status()).toBe(200);
+    expect((await retriedRelease.json()).replayed).toBe(true);
+    const attemptedApproval = await page.request.post(releaseUrl, { data: {
+      operation: "MUTATE", incidentId: incident.id, releaseId: gate.snapshot.id,
+      commandId: "release-approve-" + stamp, expectedRevision: 1,
+      command: { kind: "APPROVE", scopeDigest: gate.snapshot.scopeDigest, note: "Attempt to approve own request" },
+    } });
+    expect(attemptedApproval.status()).toBe(403);
+    expect((await attemptedApproval.json()).code).toBe("INCIDENT_RELEASE_INDEPENDENT_REVIEW_DENIED");
+    await page.goto(root + "/incident-operational-release?incidentId=" + encodeURIComponent(incident.id));
+    await page.getByRole("button", { name: "Consultar autorizaciones" }).click();
+    await page.getByRole("button", { name: gate.snapshot.id + " (propia)", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Autorización: REQUESTED" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Aprobar independientemente" })).toBeDisabled();
+    const changed = await page.request.post(commandUrl, { data: {
+      operation: "UPDATE", incidentId: incident.id, expectedRevision: incident.revision,
+      kind: "COMMENT", reason: "A new incident revision makes the previous release stale",
+    } });
+    expect(changed.ok()).toBeTruthy();
+    const releaseAfterChange = await page.request.get(releaseUrl + "?" + new URLSearchParams({
+      incidentId: incident.id, releaseId: gate.snapshot.id,
+    }));
+    expect(releaseAfterChange.ok()).toBeTruthy();
+    expect((await releaseAfterChange.json()).availability.stale).toBe(true);
+    const revoked = await page.request.post(releaseUrl, { data: {
+      operation: "MUTATE", incidentId: incident.id, releaseId: gate.snapshot.id,
+      commandId: "release-revoke-" + stamp, expectedRevision: 1,
+      command: { kind: "REVOKE", note: "Withdraw obsolete release after incident update" },
+    } });
+    expect(revoked.ok()).toBeTruthy();
+    expect((await revoked.json()).snapshot.state).toBe("REVOKED");
+
+
   });
 

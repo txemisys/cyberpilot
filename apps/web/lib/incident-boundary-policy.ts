@@ -119,6 +119,7 @@ export function evaluateIncidentBoundary(input: {
     return finish("INCIDENT_POLICY_SCOPE_CONFLICT");
   if (rule.ownerScope && actor.role === "MEMBER" && s.ownerUserId !== actor.userId)
     return finish("INCIDENT_POLICY_OWNER_DENIED");
+  if (operation === "READ") classification = incidentEvidenceCeiling(s);
   if (operation === "EXPORT") {
     classification = incidentEvidenceCeiling(s);
     if (classification === "UNCLASSIFIED")

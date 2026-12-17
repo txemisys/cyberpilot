@@ -22,9 +22,11 @@ export default async function IncidentAssuranceBundlePage({ params }: Props) {
     {canRead ? <>
       <IncidentAssuranceBundleWorkspace slug={slug} canInternal={membership.role !== "AUDITOR"} />
       <IncidentAssuranceImportWorkspace slug={slug} canWrite={membership.role !== "AUDITOR"} />
+      <p><Link href={"/organizations/" + encodeURIComponent(slug) + "/incident-operational-release"}>Liberación operativa y reconciliación</Link></p>
       <p><Link href={"/organizations/" + encodeURIComponent(slug) + "/incident-recovery-drill"}>Expedientes de recuperación RPO/RTO</Link></p>
     </> :
       <p role="alert">Acceso restringido a propietarios,
         administradores y auditores de esta organización.</p>}
   </section></main>;
 }
+

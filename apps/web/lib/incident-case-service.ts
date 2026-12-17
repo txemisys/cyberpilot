@@ -5,6 +5,7 @@ import { createIncident, incidentCreationEvent, incidentDigest, auditIncident,
   applyIncidentCommand, validateIncidentSnapshot, type IncidentMutation,
   type IncidentSnapshot, type IncidentEvent } from "./incident-case-domain";
 import { exportIncidentDossier, buildIncidentPortfolio } from "./incident-operations-domain";
+import { projectIncidentSummary } from "./incident-read-projection";
 import { evaluateIncidentBoundary, incidentEvidenceCeiling, type BoundaryDecision } from "./incident-boundary-policy";
 
 export class IncidentServiceError extends Error {
@@ -218,24 +219,37 @@ export async function readGuidedIncidents(actor: IncidentActor, query: {
   offset?: number; limit?: number; type?: IncidentType;
   status?: string; includeHistory?: boolean;
 } = {}) {
-  await authorize(actor);
   const limit = query.limit ?? 30, offset = query.offset ?? 0;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000 ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
       query.type !== undefined && !INCIDENT_TYPES.includes(query.type))
     fail("INCIDENT_PAGING_INVALID");
+  return db.$transaction(async tx => {
+  const membership = await tx.membership.findFirst({ where: {
+    organizationId: actor.organizationId, userId: actor.userId,
+  }, select: { organizationId: true, userId: true, role: true } });
+  if (!membership || membership.role !== actor.role ||
+      !["OWNER", "ADMIN", "AUDITOR"].includes(membership.role))
+    return fail("INCIDENT_ACTIVE_MEMBERSHIP_REQUIRED");
+  const summaryOnly = membership.role === "AUDITOR";
   const where = { organizationId: actor.organizationId,
     ...(query.type ? { type: query.type } : {}),
     ...(query.status ? { status: query.status } : {}) };
   const [rows, total] = await Promise.all([
-    db.guidedIncidentCase.findMany({ where, take: limit, skip: offset,
+    tx.guidedIncidentCase.findMany({ where, take: limit, skip: offset,
       orderBy: [{ updatedAt: "desc" }, { id: "asc" }] }),
-    db.guidedIncidentCase.count({ where }),
+    tx.guidedIncidentCase.count({ where }),
   ]);
   const incidents = rows.map(fromRow);
+  const checkedAt = new Date().toISOString();
+  for (const snapshot of incidents) {
+    const decision = evaluateIncidentBoundary({ snapshot, actor, membership,
+      operation: "READ", checkedAt, currentApprovers: [] });
+    if (!decision.allowed) return fail(decision.code);
+  }
   const history: Record<string, IncidentEvent[]> = {};
-  if (query.includeHistory) {
-    const events = await db.guidedIncidentEvent.findMany({ where: {
+  if (query.includeHistory && !summaryOnly) {
+    const events = await tx.guidedIncidentEvent.findMany({ where: {
       organizationId: actor.organizationId, incidentId: { in: rows.map(x => x.id) },
     }, take: 10001, orderBy: [{ occurredAt: "asc" }, { id: "asc" }] });
     if (events.length > 10000) fail("INCIDENT_HISTORY_TRUNCATED");
@@ -246,9 +260,12 @@ export async function readGuidedIncidents(actor: IncidentActor, query: {
   return { schema: "cyberpilot.incident.page.v1" as const,
     organizationId: actor.organizationId, total, offset, limit,
     nextOffset: offset + limit < total ? offset + limit : null,
-    cases: incidents, history: query.includeHistory ? history : null,
+    cases: summaryOnly ? [] : incidents,
+    summaries: incidents.map(projectIncidentSummary), accessMode: summaryOnly ? "SUMMARY_ONLY" as const : "FULL" as const,
+    history: query.includeHistory && !summaryOnly ? history : null,
     catalog: catalogIncidentPlaybooks(),
     playbooks: INCIDENT_TYPES.map(getIncidentPlaybook), providerCalls: 0 as const };
+  }, { isolationLevel: "Serializable" });
 }
 export async function readGuidedIncidentDossier(actor: IncidentActor, id: string,
   format: "JSON" | "CSV" | "MARKDOWN" = "JSON") {
@@ -274,6 +291,8 @@ export async function readGuidedIncidentDossier(actor: IncidentActor, id: string
     });
     await auditBoundary(tx, actor, id, decision);
     if (!decision.allowed) return { denied: decision.code } as const;
+    if (incidentEvidenceCeiling(snapshot) !== "INTERNAL")
+      return { denied: "INCIDENT_SENSITIVE_EXPORT_RELEASE_REQUIRED" } as const;
     const events = await tx.guidedIncidentEvent.findMany({
       where: { organizationId: actor.organizationId, incidentId: id },
       take: 2001, orderBy: [{ revision: "asc" }],
@@ -291,12 +310,18 @@ export async function readGuidedIncidentDossier(actor: IncidentActor, id: string
   return outcome;
 }
 export async function readGuidedIncidentPortfolio(actor: IncidentActor) {
-  await authorize(actor);
-  const rows = await db.guidedIncidentCase.findMany({
-    where: { organizationId: actor.organizationId }, take: 501,
-    orderBy: { updatedAt: "desc" },
-  });
-  return buildIncidentPortfolio(actor.organizationId,
-    rows.slice(0, 500).map(fromRow), rows.length > 500, new Date().toISOString());
+  return db.$transaction(async tx => {
+    const membership = await tx.membership.findFirst({ where: {
+      organizationId: actor.organizationId, userId: actor.userId,
+    }, select: { role: true } });
+    if (!membership || membership.role !== actor.role || !["OWNER", "ADMIN", "AUDITOR"].includes(membership.role))
+      return fail("INCIDENT_ACTIVE_MEMBERSHIP_REQUIRED");
+    const rows = await tx.guidedIncidentCase.findMany({
+      where: { organizationId: actor.organizationId }, take: 501,
+      orderBy: { updatedAt: "desc" },
+    });
+    return buildIncidentPortfolio(actor.organizationId,
+      rows.slice(0, 500).map(fromRow), rows.length > 500, new Date().toISOString());
+  }, { isolationLevel: "Serializable" });
 }
 
