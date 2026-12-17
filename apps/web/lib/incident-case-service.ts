@@ -176,21 +176,9 @@ export async function updateGuidedIncident(actor: IncidentActor,
       select: { organizationId: true, userId: true, role: true },
     });
     const checkedAt = new Date().toISOString();
-    // Legacy events omit step identifiers. A matching snapshot timestamp is
-    // the narrowest available attribution; ambiguous timestamps fail closed.
-    const step = current.steps.find(x => x.stepId === command.stepId);
-    const changes = step ? await tx.guidedIncidentEvent.findMany({
-      where: { organizationId: actor.organizationId, incidentId: current.id,
-        occurredAt: new Date(step.lastChangedAt),
-        command: { in: ["STEP_START", "STEP_BLOCK", "STEP_REPORT", "ATTACH_EVIDENCE",
-          "STEP_RESET"] } },
-      take: 2, select: { actorUserId: true },
-    }) : [];
     const decision = evaluateIncidentBoundary({
       snapshot: current, actor, membership: { ...actor, role },
       operation: command.kind, command: safeCommand, checkedAt, currentApprovers,
-      lastStepActorId: changes.length === 1 ? changes[0]!.actorUserId :
-        changes.length > 1 ? actor.userId : null,
     });
     await auditBoundary(tx, actor, current.id, decision);
     if (!decision.allowed) return { denied: decision.code } as const;
@@ -281,7 +269,7 @@ export async function readGuidedIncidentDossier(actor: IncidentActor, id: string
     const snapshot = fromRow(row);
     const decision = evaluateIncidentBoundary({
       snapshot, actor, membership, operation: "EXPORT",
-      currentApprovers: [], lastStepActorId: null,
+      currentApprovers: [],
       checkedAt: new Date().toISOString(),
     });
     await auditBoundary(tx, actor, id, decision);
@@ -311,3 +299,4 @@ export async function readGuidedIncidentPortfolio(actor: IncidentActor) {
   return buildIncidentPortfolio(actor.organizationId,
     rows.slice(0, 500).map(fromRow), rows.length > 500, new Date().toISOString());
 }
+

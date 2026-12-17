@@ -117,9 +117,81 @@ test("provider proof register, unified operations and unsigned assurance export"
     expect(manifest.externalActions).toBe(0);
     expect(manifest.sources.length).toBeGreaterThan(0);
 
+    // Round-trip through the actual authenticated API and persisted receipts.
+    const importUrl = api + "/incident-integrations/assurance-import?incidentId=" +
+      encodeURIComponent(incident.id);
+    const attempt = importUrl + "&attemptId=receipt-" + stamp;
+    const first = await page.request.post(attempt, { data: manifest });
+    expect(first.status()).toBe(201);
+    const imported = await first.json();
+    expect(imported.receipt.result.status).not.toBe("REJECTED");
+    expect(imported.receipt.attestation.status).toBe("UNSIGNED");
+    expect(imported.receipt.providerEffectsVerified).toBe(false);
+    expect(imported.replayed).toBe(false);
+    const retry = await page.request.post(attempt, { data: manifest });
+    expect(retry.status()).toBe(200);
+    expect((await retry.json()).receipt.digest).toBe(imported.receipt.digest);
+    const tampered = { ...manifest, merkleRoot: "0".repeat(64) };
+    const conflict = await page.request.post(attempt, { data: tampered });
+    expect(conflict.status()).toBe(409);
+    const bad = await page.request.post(importUrl + "&attemptId=tamper-" + stamp,
+      { data: tampered });
+    expect(bad.status()).toBe(201);
+    expect((await bad.json()).receipt.result.status).toBe("REJECTED");
+    const receipts = await page.request.get(importUrl);
+    expect(receipts.ok()).toBeTruthy();
+    expect((await receipts.json()).receipts.map(x => x.attemptId))
+      .toEqual(expect.arrayContaining(["receipt-" + stamp, "tamper-" + stamp]));
+
+    // Recovery continuity: real persisted transitions, no managed-provider claims.
+    const recoveryUrl = api + "/incident-integrations/recovery-drill?incidentId=" +
+      encodeURIComponent(incident.id) + "&drillId=drill-" + stamp;
+    const create = { operation: "CREATE", commandId: "plan-" + stamp,
+      objective: { tier: "STANDARD", rpoMinutes: 60, rtoMinutes: 120 },
+      environment: "CI_SIMULATED" };
+    const planned = await page.request.post(recoveryUrl, { data: create });
+    expect(planned.status()).toBe(201);
+    const plan = await planned.json();
+    expect(plan.snapshot.state).toBe("PLANNED");
+    const planRetry = await page.request.post(recoveryUrl, { data: create });
+    expect(planRetry.status()).toBe(200);
+    expect((await planRetry.json()).replayed).toBe(true);
+    const reference = { source: "CI_LOG", referenceDigest: "a".repeat(64),
+      observedAt: plan.snapshot.createdAt };
+    const start = { operation: "MUTATE", commandId: "start-" + stamp, expectedRevision: 1,
+      action: { kind: "START", backupAt: plan.snapshot.createdAt,
+        disruptionAt: plan.snapshot.createdAt, backupEvidence: reference, startEvidence: reference } };
+    const started = await page.request.post(recoveryUrl, { data: start });
+    expect(started.ok()).toBeTruthy();
+    expect((await started.json()).snapshot.state).toBe("RUNNING");
+    const stale = await page.request.post(recoveryUrl, { data: { ...start, commandId: "stale-" + stamp } });
+    expect(stale.status()).toBe(409);
+    const complete = await page.request.post(recoveryUrl, { data: {
+      operation: "MUTATE", commandId: "complete-" + stamp, expectedRevision: 2,
+      action: { kind: "COMPLETE", completionEvidence: reference },
+    } });
+    expect(complete.ok()).toBeTruthy();
+    expect((await complete.json()).snapshot.state).toBe("COMPLETED");
+    const recovered = await page.request.get(recoveryUrl);
+    expect(recovered.ok()).toBeTruthy();
+    const exported = await recovered.json();
+    expect(exported.events).toHaveLength(3);
+    expect(exported.snapshot.revision).toBe(3);
+    expect(exported.managedRecoveryVerified).toBe(false);
+    expect(exported.providerWrites).toBe(0);
+    const selfReview = await page.request.post(recoveryUrl, { data: {
+      operation: "MUTATE", commandId: "review-" + stamp, expectedRevision: 3,
+      action: { kind: "REVIEW", decision: "ACCEPT", note: "Attempted operator self review",
+        expectedObservationDigest: exported.observationDigest },
+    } });
+    expect((await selfReview.json()).code).toBe("RECOVERY_INDEPENDENT_REVIEW_REQUIRED");
+    const unchanged = await page.request.get(recoveryUrl);
+    expect((await unchanged.json()).digest).toBe(exported.digest);
+
     const mutationAttempt = await page.request.post(api +
       "/incident-integrations/assurance-bundle", {
       data: { operation: "WIPE" },
     });
     expect(mutationAttempt.status()).toBe(405);
   });
+

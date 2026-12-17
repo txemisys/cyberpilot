@@ -1,5 +1,5 @@
 import { getIncidentPlaybook, type IncidentCommand, type IncidentRole } from "./incident-playbook-catalog";
-import { incidentApprovalScope, incidentDigest, type IncidentSnapshot, type IncidentMutation } from "./incident-case-domain";
+import { incidentApprovalScope, incidentDigest, incidentStepProvenance, type IncidentSnapshot, type IncidentMutation } from "./incident-case-domain";
 import { admissionDigest } from "./incident-action-admission-domain";
 
 export type IncidentEvidenceClass = "INTERNAL" | "SENSITIVE" | "RESTRICTED" | "UNCLASSIFIED";
@@ -47,7 +47,8 @@ export type BoundaryDecision = {
   operation: string;
   revision: number;
   snapshotDigest: string;
-  policyVersion: 1;
+  policyVersion: 2;
+  stepId: string | null;
   classification: IncidentEvidenceClass;
   actorReference: string;
   checkedAt: string;
@@ -86,7 +87,6 @@ export function evaluateIncidentBoundary(input: {
   operation: IncidentAccessOperation;
   command?: IncidentBoundaryCommand;
   currentApprovers: readonly BoundaryMembership[];
-  lastStepActorId: string | null;
   checkedAt: string;
 }): BoundaryDecision {
   const { snapshot: s, actor, membership, operation, command, checkedAt } = input;
@@ -96,7 +96,7 @@ export function evaluateIncidentBoundary(input: {
       schema: "cyberpilot.incident.boundary.decision.v1" as const,
       allowed: code === "INCIDENT_POLICY_PERMITTED_INTERNAL",
       code, operation, revision: s.revision, snapshotDigest: incidentDigest(s),
-      policyVersion: 1 as const, classification,
+      policyVersion: 2 as const, classification, stepId: command?.stepId ?? null,
       actorReference: admissionDigest([s.organizationId, actor.userId]),
       checkedAt, providerWritesAuthorized: false as const,
     };
@@ -112,6 +112,8 @@ export function evaluateIncidentBoundary(input: {
     return finish("INCIDENT_POLICY_UNKNOWN_ACTION");
   const rule = rules[operation];
   if (!rule.roles.includes(actor.role)) return finish("INCIDENT_POLICY_ROLE_DENIED");
+  if (operation !== "READ" && operation !== "EXPORT" && !command)
+    return finish("INCIDENT_POLICY_COMMAND_REQUIRED");
   if (command && (command.kind !== operation || command.incidentId !== s.id ||
       command.expectedRevision !== s.revision))
     return finish("INCIDENT_POLICY_SCOPE_CONFLICT");
@@ -143,9 +145,12 @@ export function evaluateIncidentBoundary(input: {
       if (actor.role === "MEMBER" && classification === "RESTRICTED")
         return finish("INCIDENT_POLICY_CLASSIFICATION_DENIED");
     }
+    const provenance = incidentStepProvenance(s, progress);
+    if (rule.independent && !provenance.complete)
+      return finish("INCIDENT_POLICY_STEP_PROVENANCE_REQUIRED");
     if (rule.independent &&
         (actor.userId === s.ownerUserId || actor.userId === progress.assignedTo ||
-         actor.userId === input.lastStepActorId))
+         provenance.contributors.includes(actor.userId)))
       return finish("INCIDENT_POLICY_SELF_REVIEW_DENIED");
     if (operation === "RECORD_APPROVAL") {
       const approval = command?.approval;
@@ -154,6 +159,8 @@ export function evaluateIncidentBoundary(input: {
           approval.scopeDigest !== incidentApprovalScope(s, spec.id) ||
           !iso(approval.approvedAt) || !iso(approval.expiresAt) ||
           approval.approvedAt > checkedAt || approval.expiresAt <= checkedAt ||
+          (provenance.lastOperationalAt !== null &&
+            approval.approvedAt < provenance.lastOperationalAt) ||
           Date.parse(approval.expiresAt) - Date.parse(approval.approvedAt) > 7200000 ||
           Date.parse(checkedAt) - Date.parse(approval.approvedAt) > 300000 ||
           approval.forExecution !== false)
@@ -162,7 +169,10 @@ export function evaluateIncidentBoundary(input: {
     if (operation === "STEP_VERIFY" && spec.requiresApproval) {
       const independent = s.approvals.some(a => a.stepId === spec.id &&
         a.approvedById !== actor.userId && a.approvedById !== s.ownerUserId &&
-        a.approvedById !== progress.assignedTo && a.approvedAt <= checkedAt &&
+        a.approvedById !== progress.assignedTo &&
+        !provenance.contributors.includes(a.approvedById) &&
+        (provenance.lastOperationalAt === null || a.approvedAt >= provenance.lastOperationalAt) &&
+        a.approvedAt <= checkedAt &&
         a.expiresAt > checkedAt && a.forExecution === false &&
         a.scopeDigest === incidentApprovalScope(s, spec.id) &&
         input.currentApprovers.some(m => m.organizationId === s.organizationId &&
@@ -170,8 +180,12 @@ export function evaluateIncidentBoundary(input: {
       if (!independent) return finish("INCIDENT_POLICY_INDEPENDENT_APPROVAL_REQUIRED");
     }
   }
+  if (operation === "CLOSE" && s.steps.some(step => !incidentStepProvenance(s, step).complete))
+    return finish("INCIDENT_POLICY_STEP_PROVENANCE_REQUIRED");
   if (operation === "CLOSE" && (actor.userId === s.ownerUserId ||
-      s.steps.some(step => step.verifiedById === actor.userId)))
+      s.steps.some(step => step.verifiedById === actor.userId ||
+        incidentStepProvenance(s, step).contributors.includes(actor.userId))))
     return finish("INCIDENT_POLICY_SELF_REVIEW_DENIED");
   return finish("INCIDENT_POLICY_PERMITTED_INTERNAL");
 }
+

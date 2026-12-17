@@ -1,4 +1,8 @@
 import { describe, it, expect } from "vitest";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { parseAndVerifyAssurance } from "./incident-assurance-import-domain";
+import { verifyAssuranceAttestation, attestationSigningBytes,
+  type AssuranceTrustKey } from "./incident-assurance-attestation-domain";
 import { createCoordination, type CoordinationReceipt } from
   "./incident-coordination-ledger-domain";
 import { buildOperationsCommandCenter } from
@@ -171,5 +175,71 @@ describe("7A privacy-scoped incident assurance manifests", () => {
     expect(preview.persisted).toBe(false);
     expect(preview.independentProviderVerification).toBe(false);
     expect(exportAssuranceGapCSV(manifest)).toContain("independentProofNeeded");
+  });
+});
+
+
+describe("7C custody import and detached Ed25519 attestation", () => {
+  const scope = { organizationId: org, incidentId: incident, checkedAt: now,
+    allowInternalIdentifiers: false };
+  function signedFixture() {
+    const manifest = buildAssuranceManifest(fixture());
+    const verification = parseAndVerifyAssurance(JSON.stringify(manifest), scope);
+    const pair = generateKeyPairSync("ed25519");
+    const key: AssuranceTrustKey = {
+      keyId: "test-key-ed25519", organizationId: org, algorithm: "Ed25519",
+      publicKeyPem: pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
+      notBefore: "2026-11-29T00:00:00.000Z", notAfter: "2026-12-01T00:00:00.000Z",
+      revokedAt: null,
+    };
+    const unsigned = {
+      schema: "cyberpilot.assurance.attestation.v1" as const,
+      organizationId: org, incidentId: incident, manifestDigest: manifest.digest,
+      merkleRoot: manifest.merkleRoot, keyId: key.keyId,
+      algorithm: "Ed25519" as const, signedAt: now,
+    };
+    const attestation = { ...unsigned, signature: sign(null,
+      attestationSigningBytes(unsigned), pair.privateKey).toString("base64") };
+    return { manifest, verification, key, attestation };
+  }
+  it("round-trips an incomplete pseudonymized export without claiming source or provider proof", () => {
+    const { manifest, verification } = signedFixture();
+    expect(verification.status).toBe("INCOMPLETE");
+    expect(verification.issues).toEqual([]);
+    expect(verification.manifestDigest).toBe(manifest.digest);
+    expect(verification.sourceChecks[0]?.chain).toBe("LINKS_MATCH");
+    expect(verification.providerEffectsVerified).toBe(false);
+    expect(verification.sourcePayloadsVerified).toBe(false);
+    expect(verification.signatureVerified).toBe(false);
+  });
+  it("rejects tampered hashes, false external proof, invalid JSON and foreign scope", () => {
+    const { manifest } = signedFixture();
+    for (const input of [{ ...manifest, merkleRoot: "b".repeat(64) },
+      { ...manifest, externalActions: 1 }, { ...manifest, signatureVerified: true }]) {
+      expect(parseAndVerifyAssurance(JSON.stringify(input), scope).status).toBe("REJECTED");
+    }
+    expect(parseAndVerifyAssurance("{", scope).status).toBe("REJECTED");
+    expect(parseAndVerifyAssurance(JSON.stringify(manifest),
+      { ...scope, incidentId: "foreign-incident" }).status).toBe("REJECTED");
+  });
+  it("authenticates genuine signature bytes with a unique active tenant key, never provider effects", () => {
+    const { verification, key, attestation } = signedFixture();
+    const result = verifyAssuranceAttestation({ ...scope, verification, attestation, trustKeys: [key] });
+    expect(result.status).toBe("VERIFIED_TRUSTED_KEY");
+    expect(result.providerEffectsVerified).toBe(false);
+    expect(result.manifestDigest).toBe(verification.manifestDigest);
+  });
+  it("rejects signature substitution and refuses unknown, ambiguous, expired or revoked keys", () => {
+    const { verification, key, attestation } = signedFixture();
+    const base = { ...scope, verification, attestation };
+    expect(verifyAssuranceAttestation({ ...base, trustKeys: [key],
+      attestation: { ...attestation, signature: Buffer.alloc(64).toString("base64") } }).status).toBe("INVALID");
+    expect(verifyAssuranceAttestation({ ...base, trustKeys: [key],
+      attestation: { ...attestation, incidentId: "foreign-incident" } }).status).toBe("INVALID");
+    for (const trustKeys of [[], [key, key], [{ ...key, organizationId: "foreign-org" }],
+      [{ ...key, revokedAt: now }], [{ ...key, notAfter: now }]]) {
+      expect(verifyAssuranceAttestation({ ...base, trustKeys }).status).toBe("UNTRUSTED");
+    }
+    expect(verifyAssuranceAttestation({ ...base, trustKeys: [key], attestation: null }).status).toBe("UNSIGNED");
   });
 });
