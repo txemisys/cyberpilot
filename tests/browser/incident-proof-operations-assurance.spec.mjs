@@ -163,12 +163,13 @@ test("provider proof register, unified operations and unsigned assurance export"
         disruptionAt: plan.snapshot.createdAt, backupEvidence: reference, startEvidence: reference } };
     const started = await page.request.post(recoveryUrl, { data: start });
     expect(started.ok()).toBeTruthy();
-    expect((await started.json()).snapshot.state).toBe("RUNNING");
+    const startedDrill = await started.json();
+    expect(startedDrill.snapshot.state).toBe("RUNNING");
     const stale = await page.request.post(recoveryUrl, { data: { ...start, commandId: "stale-" + stamp } });
     expect(stale.status()).toBe(409);
     const complete = await page.request.post(recoveryUrl, { data: {
       operation: "MUTATE", commandId: "complete-" + stamp, expectedRevision: 2,
-      action: { kind: "COMPLETE", completionEvidence: reference },
+      action: { kind: "COMPLETE", completionEvidence: { ...reference, observedAt: startedDrill.snapshot.startedAt } },
     } });
     expect(complete.ok()).toBeTruthy();
     expect((await complete.json()).snapshot.state).toBe("COMPLETED");
@@ -179,6 +180,15 @@ test("provider proof register, unified operations and unsigned assurance export"
     expect(exported.snapshot.revision).toBe(3);
     expect(exported.managedRecoveryVerified).toBe(false);
     expect(exported.providerWrites).toBe(0);
+    expect(exported.metrics.rto.status).toBe("MET");
+    expect(exported.timing.completionSourceUsable).toBe(true);
+    const readinessResponse = await page.request.get(api + "/incident-integrations/recovery-readiness?incidentId=" + encodeURIComponent(incident.id));
+    expect(readinessResponse.ok()).toBeTruthy();
+    const readiness = await readinessResponse.json();
+    expect(readiness.evaluated).toBe(1);
+    expect(readiness.rows[0].status).toBe("REVIEW_REQUIRED");
+    expect(readiness.allCiTiersReviewed).toBe(false);
+    expect(readiness.managedRecoveryVerified).toBe(false);
     const selfReview = await page.request.post(recoveryUrl, { data: {
       operation: "MUTATE", commandId: "review-" + stamp, expectedRevision: 3,
       action: { kind: "REVIEW", decision: "ACCEPT", note: "Attempted operator self review",

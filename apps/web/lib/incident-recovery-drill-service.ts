@@ -1,4 +1,5 @@
 import { db, type Prisma } from "@cyberpilot/database";
+import { buildRecoveryReadiness } from "./incident-recovery-readiness-domain";
 import type { IncidentActor } from "./incident-case-service";
 import {
   createRecoveryDrill, applyRecoveryCommand, verifyRecoveryHistory,
@@ -261,4 +262,41 @@ export async function listPersistedRecoveryDrills(actor: IncidentActor,
       incidentId, offset, limit, nextOffset: roots.length > limit ? offset + limit : null,
       drills, managedRecoveryVerified: false as const, providerWrites: 0 as const };
   }, { isolationLevel: "Serializable" });
+}
+
+/** Bounded incident-level readiness, read in one serializable transaction.
+ * A partially read inventory never becomes a complete readiness claim. */
+export async function readRecoveryReadiness(actor: IncidentActor, incidentId: string) {
+  return db.$transaction(async tx => {
+    await authorize(tx, actor, incidentId, false);
+    const roots = await tx.auditEvent.findMany({
+      where: { organizationId: actor.organizationId, resourceType, action: "RECOVERY_CREATE",
+        metadata: { path: ["snapshot", "incidentId"], equals: incidentId } },
+      take: 51, orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+      select: { metadata: true, resourceId: true },
+    });
+    const seen = new Set<string>();
+    const entries = [];
+    // Inventory is deliberately bounded to 50 roots, 1000 events per history.
+    for (const row of roots.slice(0, 50)) {
+      const root = unpack(row.metadata);
+      const drillId = root.snapshot.id;
+      if (root.snapshot.organizationId !== actor.organizationId ||
+          root.snapshot.incidentId !== incidentId || root.event.action !== "CREATE" ||
+          row.resourceId !== resource(actor, incidentId, drillId) || seen.has(drillId)) return fail("RECOVERY_HISTORY_CORRUPT");
+      seen.add(drillId);
+      const history = await load(tx, actor, incidentId, drillId);
+      if (!history.tip || history.entries[0]?.digest !== root.digest) return fail("RECOVERY_HISTORY_CORRUPT");
+      const detail = exportRecoveryDrill(history.tip.snapshot, history.entries.map(entry => entry.event));
+      entries.push({ snapshot: detail.snapshot, evidenceDigest: detail.digest });
+    }
+    const reviewers = [...new Set(entries.flatMap(row => row.snapshot.review ? [row.snapshot.review.reviewerId] : []))];
+    const members = await tx.membership.findMany({ where: { organizationId: actor.organizationId,
+      userId: { in: reviewers }, role: { in: ["OWNER", "ADMIN"] } }, select: { userId: true } });
+    const active = new Set(members.map(m => m.userId));
+    return buildRecoveryReadiness({ organizationId: actor.organizationId, incidentId,
+      asOf: new Date().toISOString(), truncated: roots.length > 50,
+      rows: entries.map(row => ({ ...row,
+        reviewerActive: row.snapshot.review !== null && active.has(row.snapshot.review.reviewerId) })) });
+  }, { isolationLevel: "Serializable", timeout: 15000 });
 }

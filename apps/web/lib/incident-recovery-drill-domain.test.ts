@@ -98,3 +98,22 @@ describe("recovery drill lifecycle", () => {
     }, 3, t3, reviewer), done.event.digest)).toThrow("RECOVERY_REVIEW_SCOPE_CONFLICT");
   });
 });
+
+
+describe("observed evidence timing", () => {
+  it("does not count delayed submission as downtime", () => {
+    const { started } = running();
+    const done = applyRecoveryCommand(started.snapshot, command({
+      kind: "COMPLETE", completionEvidence: evidence(t2),
+    }, 2, t3), started.event.digest);
+    expect(measureRecovery(done.snapshot).rto.minutes).toBe(15);
+    expect(exportRecoveryDrill(done.snapshot, [initial().event, started.event, done.event]).timing.completionRecordingLagMinutes).toBe(5);
+  });
+  it("keeps time unknown when completion was observed before the start", () => {
+    const { started } = running();
+    const done = applyRecoveryCommand(started.snapshot, command({
+      kind: "COMPLETE", completionEvidence: evidence(t0),
+    }, 2, t3), started.event.digest);
+    expect(measureRecovery(done.snapshot).rto.status).toBe("UNKNOWN");
+  });
+});

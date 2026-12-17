@@ -169,14 +169,55 @@ function metric(start: string | null, end: string | null, objectiveMinutes: numb
   const minutes = (Date.parse(end) - Date.parse(start)) / 60000;
   return { minutes, objectiveMinutes, status: minutes <= objectiveMinutes ? "MET" : "MISSED" };
 }
-export function measureRecovery(s: RecoveryDrill): RecoveryMetrics {
+export type RecoveryTimingAssessment = {
+  schema: "cyberpilot.recovery.timing.v1";
+  backupObservedAt: string | null; disruptionObservedAt: string | null; completionObservedAt: string | null;
+  backupSourceUsable: boolean; disruptionSourceUsable: boolean; completionSourceUsable: boolean;
+  backupRecordingLagMinutes: number | null;
+  startRecordingLagMinutes: number | null; completionRecordingLagMinutes: number | null;
+  issues: string[]; policyVersion: 1; managedRecoveryVerified: false;
+};
+/** The ledger records when an operator submitted a command. That timestamp
+ * must not be substituted for the time asserted by the attached observation. */
+export function assessRecoveryTiming(s: RecoveryDrill): RecoveryTimingAssessment {
   if (validateRecoveryDrill(s).length) fail("RECOVERY_SNAPSHOT_INVALID");
+  const issues: string[] = [];
   const active = s.state !== "ABORTED";
+  if (!active) issues.push("DRILL_ABORTED");
+  const backupObservedAt = s.backupEvidence?.observedAt ?? null;
+  const disruptionObservedAt = s.startEvidence?.observedAt ?? null;
+  const completionObservedAt = s.completionEvidence?.observedAt ?? null;
+  const backupSourceUsable = active && !!s.backupAt && !!s.disruptionAt && !!backupObservedAt &&
+    backupObservedAt >= s.backupAt && backupObservedAt <= s.disruptionAt;
+  const disruptionSourceUsable = active && !!s.disruptionAt && !!disruptionObservedAt &&
+    disruptionObservedAt >= s.disruptionAt;
+  const completionSourceUsable = active && disruptionSourceUsable && !!completionObservedAt &&
+    !!disruptionObservedAt && !!s.startedAt &&
+    completionObservedAt >= disruptionObservedAt && completionObservedAt >= s.startedAt;
+  if (active) {
+    if (!s.backupAt || !backupObservedAt) issues.push("BACKUP_OBSERVATION_MISSING");
+    else if (!backupSourceUsable) issues.push("BACKUP_OBSERVATION_OUTSIDE_WINDOW");
+    if (!s.disruptionAt || !disruptionObservedAt) issues.push("DISRUPTION_OBSERVATION_MISSING");
+    else if (!disruptionSourceUsable) issues.push("DISRUPTION_OBSERVATION_PRECEDES_DISRUPTION");
+    if (!s.completedAt || !completionObservedAt) issues.push("COMPLETION_OBSERVATION_MISSING");
+    else if (!completionSourceUsable) issues.push("COMPLETION_OBSERVATION_PRECEDES_START");
+  }
+  const lag = (earlier: string | null, later: string | null) =>
+    earlier && later && later >= earlier ? (Date.parse(later) - Date.parse(earlier)) / 60000 : null;
+  return { schema: "cyberpilot.recovery.timing.v1", backupObservedAt, disruptionObservedAt,
+    completionObservedAt, backupSourceUsable, disruptionSourceUsable, completionSourceUsable,
+    backupRecordingLagMinutes: lag(s.backupAt, backupObservedAt),
+    startRecordingLagMinutes: lag(disruptionObservedAt, s.startedAt),
+    completionRecordingLagMinutes: lag(completionObservedAt, s.completedAt),
+    issues, policyVersion: 1, managedRecoveryVerified: false };
+}
+export function measureRecovery(s: RecoveryDrill): RecoveryMetrics {
+  const timing = assessRecoveryTiming(s);
   return {
-    rpo: metric(active && s.backupEvidence ? s.backupAt : null,
-      active && s.startEvidence ? s.disruptionAt : null, s.objective.rpoMinutes),
-    rto: metric(active && s.startEvidence ? s.disruptionAt : null,
-      active && s.completionEvidence ? s.completedAt : null, s.objective.rtoMinutes),
+    rpo: metric(timing.backupSourceUsable ? s.backupAt : null,
+      timing.disruptionSourceUsable ? s.disruptionAt : null, s.objective.rpoMinutes),
+    rto: metric(timing.disruptionSourceUsable ? s.disruptionAt : null,
+      timing.completionSourceUsable ? timing.completionObservedAt : null, s.objective.rtoMinutes),
     provenance: s.environment === "CI_SIMULATED" ? "CI_SIMULATED" : "MANAGED_DECLARED",
     independentReview: s.state === "REVIEWED" && s.review?.decision === "ACCEPT",
     managedRecoveryVerified: false,
@@ -289,9 +330,10 @@ export function exportRecoveryDrill(s: RecoveryDrill, events: RecoveryEvent[]) {
   if (verifyRecoveryHistory(s, events).length) fail("RECOVERY_EXPORT_DENIED");
   const base = {
     schema: "cyberpilot.incident.recovery.export.v1" as const,
-    snapshot: s, events, metrics: measureRecovery(s),
+    snapshot: s, events, metrics: measureRecovery(s), timing: assessRecoveryTiming(s),
     observationDigest: recoveryObservationDigest(s),
     providerWrites: 0 as const, managedRecoveryVerified: false as const,
   };
   return { ...base, digest: recoveryDigest(base) };
 }
+

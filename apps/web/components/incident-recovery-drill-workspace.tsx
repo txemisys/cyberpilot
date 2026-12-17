@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import { IncidentRecoveryReadinessPanel } from "./incident-recovery-readiness-panel";
 import type {
   RecoveryAction, RecoveryDrill, RecoveryEnvironment, RecoveryEvent,
   RecoveryMeasurement, RecoveryMetrics, RecoveryObjective, RecoveryObservation,
-  RecoveryTier,
+  RecoveryTier, RecoveryTimingAssessment,
 } from "../lib/incident-recovery-drill-domain";
 
 type RecoveryDetail = {
@@ -12,6 +13,7 @@ type RecoveryDetail = {
   snapshot: RecoveryDrill;
   events: RecoveryEvent[];
   metrics: RecoveryMetrics;
+  timing: RecoveryTimingAssessment;
   observationDigest: string;
   providerWrites: 0;
   managedRecoveryVerified: false;
@@ -45,7 +47,7 @@ function isDetail(v: unknown): v is RecoveryDetail {
     x.providerWrites === 0 && x.managedRecoveryVerified === false &&
     x.snapshot.managedRecoveryVerified === false &&
     x.metrics?.managedRecoveryVerified === false &&
-    !!x.metrics.rpo && !!x.metrics.rto &&
+    !!x.metrics.rpo && !!x.metrics.rto && x.timing?.schema === "cyberpilot.recovery.timing.v1" &&
     validDigest(x.digest) && validDigest(x.observationDigest);
 }
 function dateValue(value: string): string {
@@ -71,6 +73,23 @@ function Metrics({ metrics }: { metrics: RecoveryMetrics }) {
     <p>Procedencia: {metrics.provenance}. Revisión independiente interna:
       {metrics.independentReview ? " aceptada" : " no acreditada"}.</p>
     <p>La medición de un ensayo no demuestra recuperación gestionada real.</p>
+  </section>;
+}
+function Timing({ timing }: { timing: RecoveryTimingAssessment }) {
+  const rows = [
+    ["Backup", timing.backupObservedAt, timing.backupSourceUsable, timing.backupRecordingLagMinutes],
+    ["Interrupción", timing.disruptionObservedAt, timing.disruptionSourceUsable, timing.startRecordingLagMinutes],
+    ["Recuperación", timing.completionObservedAt, timing.completionSourceUsable, timing.completionRecordingLagMinutes],
+  ] as const;
+  return <section aria-label="Calidad temporal">
+    <h3>Observaciones y registro</h3>
+    <table><thead><tr><th>Evidencia</th><th>Hora observada</th><th>Utilizable</th><th>Desfase (min)</th></tr></thead>
+      <tbody>{rows.map(([label, at, usable, delay]) => <tr key={label}>
+        <th>{label}</th><td>{at ?? "Sin observación"}</td><td>{usable ? "Sí" : "No"}</td>
+        <td>{delay === null ? "—" : delay.toFixed(2)}</td>
+      </tr>)}</tbody></table>
+    {timing.issues.length > 0 && <ul>{timing.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+    <p>Una hora de registro no sustituye a la observación del resultado.</p>
   </section>;
 }
 function History({ detail }: { detail: RecoveryDetail }) {
@@ -101,6 +120,7 @@ export function IncidentRecoveryDrillWorkspace({ slug, userId, canWrite }: {
   const [referenceDigest, setReferenceDigest] = useState("");
   const [note, setNote] = useState("");
   const [decision, setDecision] = useState<"ACCEPT" | "REJECT">("ACCEPT");
+  const [readinessVersion, setReadinessVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -180,6 +200,7 @@ export function IncidentRecoveryDrillWorkspace({ slug, userId, canWrite }: {
       await request(command.path, { method: "POST",
         headers: { "Content-Type": "application/json" }, body: command.body });
       setRetry(null);
+      setReadinessVersion(v => v + 1);
       setIndex(null);
       await refresh(command.path);
       setStatus("Cambio registrado y expediente actualizado.");
@@ -243,6 +264,8 @@ export function IncidentRecoveryDrillWorkspace({ slug, userId, canWrite }: {
     </label>
     <button type="button" disabled={!validId(incidentId.trim()) || busy}
       onClick={() => void list()}>Buscar expedientes del incidente</button>
+    {validId(incidentId.trim()) && <IncidentRecoveryReadinessPanel key={incidentId.trim() + ":" + readinessVersion}
+      slug={slug} incidentId={incidentId.trim()} />}
     {index && <section aria-label="Listado de expedientes de recuperación">
       <h2>Ensayos registrados</h2>
       {index.drills.length === 0 ? <p>No hay expedientes en esta página.</p> :
@@ -295,6 +318,7 @@ export function IncidentRecoveryDrillWorkspace({ slug, userId, canWrite }: {
         <dt>Final registrado por servidor</dt><dd>{detail.snapshot.completedAt ?? "Pendiente"}</dd>
       </dl>
       <Metrics metrics={detail.metrics} />
+      <Timing timing={detail.timing} />
       {canWrite && operator && active && <fieldset disabled={busy}>
         <legend>Registrar observaciones</legend>
         {detail.snapshot.state === "PLANNED" && <>

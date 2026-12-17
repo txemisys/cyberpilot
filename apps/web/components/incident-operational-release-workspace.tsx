@@ -44,6 +44,7 @@ function Source({ scope }: { scope: ReleaseScope }) {
     {s.kind === "RECOVERY_RELEASE" && <>
       <dt>Expediente</dt><dd>{s.drillId}</dd><dt>Entorno</dt><dd>{s.environment}</dd>
       <dt>Objetivos RPO / RTO</dt><dd>{s.rpoStatus} / {s.rtoStatus}</dd>
+      <dt>Vigencia de recuperación</dt><dd>{s.readinessStatus}</dd>
       <dt>Revisión independiente</dt><dd>{s.reviewAccepted && s.reviewerActive ? "Aceptada" : "Pendiente"}</dd>
     </>}
   </dl>;

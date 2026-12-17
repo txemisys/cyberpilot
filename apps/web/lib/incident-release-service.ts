@@ -6,6 +6,7 @@ import { incidentEvidenceCeiling } from "./incident-boundary-policy";
 import { exportIncidentDossier } from "./incident-operations-domain";
 import { readAssuranceReceiptForRelease } from "./incident-assurance-import-service";
 import { reconcileAssuranceReceiptInTransaction } from "./incident-assurance-reconciliation-service";
+import { classifyRecoveryReadiness } from "./incident-recovery-readiness-domain";
 import { readRecoveryForRelease } from "./incident-recovery-drill-service";
 import { activeReleaseManager, createRelease, describeRelease, releaseBlockers, releaseHash,
   releaseId, releaseSelection, releaseSha, transitionRelease, verifyReleaseHistory,
@@ -96,10 +97,13 @@ async function resolveSource(tx: Tx, actor: IncidentActor, incidentId: string, s
       const drill = detail.snapshot;
       const reviewerId = drill.review?.reviewerId ?? null;
       const reviewer = await membership(tx, actor.organizationId, reviewerId);
+      const reviewerActive = reviewerId !== null && activeReleaseManager(reviewer, actor.organizationId, reviewerId);
+      const readiness = classifyRecoveryReadiness({ snapshot: drill, evidenceDigest: detail.digest,
+        reviewerActive, asOf: new Date().toISOString() });
       scope = { ...common, source: { ...selection, drillDigest: detail.digest,
         observationDigest: detail.observationDigest, operatorId: drill.operatorId, reviewerId,
         reviewAccepted: drill.state === "REVIEWED" && drill.review?.decision === "ACCEPT" && detail.metrics.independentReview,
-        reviewerActive: reviewerId !== null && activeReleaseManager(reviewer, actor.organizationId, reviewerId),
+        reviewerActive, readinessStatus: readiness.status,
         environment: drill.environment, rpoStatus: detail.metrics.rpo.status, rtoStatus: detail.metrics.rto.status } };
       break;
     }

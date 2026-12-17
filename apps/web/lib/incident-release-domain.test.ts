@@ -20,7 +20,7 @@ const custody: ReleaseScope = { ...dossier, source: { kind: "CUSTODY_REVIEW", at
   importerId: owner.userId, importerActive: true, trustCurrent: true, reconciliationStatus: "MATCH", reconciliationDigest: sha, currentInventoryDigest: sha } };
 const recovery: ReleaseScope = { ...dossier, source: { kind: "RECOVERY_RELEASE", drillId: "drill-test",
   drillDigest: sha, observationDigest: sha, operatorId: operator.userId, reviewerId: reviewer.userId,
-  reviewAccepted: true, reviewerActive: true, environment: "CI_SIMULATED", rpoStatus: "MET", rtoStatus: "MET" } };
+  reviewAccepted: true, reviewerActive: true, environment: "CI_SIMULATED", readinessStatus: "CI_REVIEWED", rpoStatus: "MET", rtoStatus: "MET" } };
 function request(scope = dossier) {
   return createRelease({ id: "release-test", commandId: "request-test", scope, member: owner,
     reason: "Review local evidence before distribution", lifetimeMinutes: 30, at, requestDigest: sha });
@@ -104,6 +104,7 @@ describe("operational release ledger", () => {
     expect(() => approve(root, reviewer)).toThrow("INDEPENDENT_REVIEW_DENIED");
     const independent = { ...reviewer, userId: "independent-test" };
     expect(approve(root, independent).snapshot.managedRecoveryVerified).toBe(false);
+    expect(releaseBlockers({ ...recovery, source: { ...recovery.source, readinessStatus: "STALE" } })).toContain("RECOVERY_READINESS_NOT_CURRENT");
     const managed = { ...recovery, source: { ...recovery.source, environment: "MANAGED" as const,
       rpoStatus: "UNKNOWN" as const, reviewerActive: false } };
     expect(releaseBlockers(managed)).toContain("MANAGED_RECOVERY_NOT_VERIFIED");

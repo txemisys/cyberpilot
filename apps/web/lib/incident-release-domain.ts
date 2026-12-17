@@ -1,4 +1,5 @@
 import { recoveryDigest } from "./incident-recovery-drill-domain";
+import type { RecoveryReadinessStatus } from "./incident-recovery-readiness-domain";
 import type { IncidentRole } from "./incident-playbook-catalog";
 import type { IncidentEvidenceClass } from "./incident-boundary-policy";
 
@@ -23,7 +24,7 @@ export type ReleaseSource =
   | { kind: "RECOVERY_RELEASE"; drillId: string; drillDigest: string;
       observationDigest: string; operatorId: string; reviewerId: string | null;
       reviewAccepted: boolean; reviewerActive: boolean; environment: "CI_SIMULATED" | "MANAGED";
-      rpoStatus: "MET" | "MISSED" | "UNKNOWN"; rtoStatus: "MET" | "MISSED" | "UNKNOWN" };
+      readinessStatus: RecoveryReadinessStatus; rpoStatus: "MET" | "MISSED" | "UNKNOWN"; rtoStatus: "MET" | "MISSED" | "UNKNOWN" };
 export type ReleaseScope = {
   organizationId: string; incidentId: string; incidentRevision: number;
   incidentDigest: string; source: ReleaseSource;
@@ -107,7 +108,8 @@ export function validateReleaseScope(scope: ReleaseScope): string[] {
         typeof source.reviewAccepted === "boolean" && typeof source.reviewerActive === "boolean" &&
         ["CI_SIMULATED", "MANAGED"].includes(source.environment) &&
         ["MET", "MISSED", "UNKNOWN"].includes(source.rpoStatus) &&
-        ["MET", "MISSED", "UNKNOWN"].includes(source.rtoStatus) ? [] : ["RECOVERY_SOURCE_INVALID"];
+        ["MET", "MISSED", "UNKNOWN"].includes(source.rtoStatus) &&
+        ["NOT_EXERCISED", "INCOMPLETE", "OBJECTIVE_MISSED", "REVIEW_REQUIRED", "STALE", "CI_REVIEWED", "MANAGED_DECLARED"].includes(source.readinessStatus) ? [] : ["RECOVERY_SOURCE_INVALID"];
     default: return ["SOURCE_UNKNOWN"];
   }
 }
@@ -135,6 +137,7 @@ export function releaseBlockers(scope: ReleaseScope): string[] {
     case "RECOVERY_RELEASE":
       if (!source.reviewAccepted || !source.reviewerActive || !source.reviewerId || source.reviewerId === source.operatorId)
         issues.push("INDEPENDENT_RECOVERY_REVIEW_REQUIRED");
+      if (source.readinessStatus !== "CI_REVIEWED") issues.push("RECOVERY_READINESS_NOT_CURRENT");
       if (source.rpoStatus !== "MET") issues.push("RPO_NOT_MET");
       if (source.rtoStatus !== "MET") issues.push("RTO_NOT_MET");
       // The gate records internal acceptance only; managed drill declarations
