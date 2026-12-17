@@ -10,7 +10,7 @@ export default async function Page({ params, searchParams }: Props) {
     <h1>Control de acceso y revisión de incidentes</h1>
     <p><Link href={"/organizations/" + encodeURIComponent(slug) + "/guided-incidents"}>Volver a incidentes</Link></p>
     {["OWNER", "ADMIN", "AUDITOR"].includes(membership.role) ?
-      <IncidentAccessReviewWorkspace slug={slug} initialIncidentId={incidentId} auditOnly={membership.role === "AUDITOR"} /> :
+      <IncidentAccessReviewWorkspace slug={slug} initialIncidentId={incidentId ?? ""} auditOnly={membership.role === "AUDITOR"} /> :
       <p role="alert">Acceso restringido.</p>}
   </section></main>;
 }

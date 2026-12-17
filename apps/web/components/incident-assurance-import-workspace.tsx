@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { IncidentAssuranceCustodyReviewPanel } from "./incident-assurance-custody-review-panel";
 import { IncidentAssuranceReconciliationPanel } from "./incident-assurance-reconciliation-panel";
 import type { AssuranceImportReceipt } from "../lib/incident-assurance-import-service";
 
@@ -147,6 +148,7 @@ export function IncidentAssuranceImportWorkspace({ slug, canWrite }: {
       <IncidentAssuranceReconciliationPanel key={selected.digest} slug={slug}
         incidentId={incidentId.trim()} attemptId={selected.attemptId} />
     </>}
+    {valid && <IncidentAssuranceCustodyReviewPanel key={incidentId.trim() + ":" + items[0]?.digest} slug={slug} incidentId={incidentId.trim()} />}
     {items.length > 0 && <table><thead><tr><th>Fecha</th><th>Integridad</th>
       <th>Autenticidad</th><th>Detalle</th></tr></thead><tbody>
       {items.map(r => <tr key={r.attemptId}><td>{r.checkedAt}</td>

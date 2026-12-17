@@ -143,6 +143,20 @@ test("provider proof register, unified operations and unsigned assurance export"
     expect((await receipts.json()).receipts.map(x => x.attemptId))
       .toEqual(expect.arrayContaining(["receipt-" + stamp, "tamper-" + stamp]));
 
+    const access = await page.request.get(api + "/incident-integrations/access-review?incidentId=" + encodeURIComponent(incident.id));
+    expect(access.ok()).toBeTruthy();
+    const accessData = await access.json();
+    expect(accessData.capabilities).toHaveLength(21);
+    expect(accessData.incident.rawEvidenceIncluded).toBe(false);
+    expect(JSON.stringify(accessData)).not.toContain("principal-" + stamp);
+    const custody = await page.request.get(api + "/incident-integrations/custody-review?incidentId=" + encodeURIComponent(incident.id));
+    expect(custody.ok()).toBeTruthy();
+    const custodyReport = await custody.json();
+    expect(custodyReport.evaluated).toBe(2);
+    expect(custodyReport.counts.REJECTED).toBe(1);
+    expect(custodyReport.rows.find(r => r.attemptId === "receipt-" + stamp).inventoryMatches).toBe(true);
+    expect(custodyReport.providerEffectsVerified).toBe(false);
+
     // Recovery continuity: real persisted transitions, no managed-provider claims.
     const recoveryUrl = api + "/incident-integrations/recovery-drill?incidentId=" +
       encodeURIComponent(incident.id) + "&drillId=drill-" + stamp;

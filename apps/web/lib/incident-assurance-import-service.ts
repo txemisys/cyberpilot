@@ -225,10 +225,37 @@ export async function readAssuranceReceiptForRelease(tx: Prisma.TransactionClien
   const receipt = receiptFromMetadata(row.metadata, { organizationId: actor.organizationId,
     incidentReference, actorUserId: row.actorUserId, occurredAt: row.occurredAt });
   const trust = loadAssuranceTrustStore(actor.organizationId);
-  const now = new Date().toISOString();
-  const activeKey = receipt.attestation?.status !== "VERIFIED_TRUSTED_KEY" ||
-    trust.keys.some(key => assuranceHash([actor.organizationId, key.keyId]) === receipt.attestation?.keyReference &&
-      key.revokedAt === null && key.notBefore <= now && key.notAfter > now);
   return { receipt, importerId: row.actorUserId,
-    trustCurrent: receipt.trustStoreDigest === trust.digest && activeKey };
+    trustCurrent: receiptTrustCurrent(receipt, actor.organizationId, trust, new Date().toISOString()) };
+}
+function receiptTrustCurrent(receipt: AssuranceImportReceipt, organizationId: string,
+  trust: ReturnType<typeof loadAssuranceTrustStore>, now: string) {
+  const activeKey = receipt.attestation?.status !== "VERIFIED_TRUSTED_KEY" ||
+    trust.keys.some(key => assuranceHash([organizationId, key.keyId]) === receipt.attestation?.keyReference &&
+      key.revokedAt === null && key.notBefore <= now && key.notAfter > now);
+  return receipt.trustStoreDigest === trust.digest && activeKey;
+}
+/** Obtain the bounded receipt inventory once, validating each persisted row and
+ * calculating current trust and importer membership within the caller's transaction. */
+export async function readCustodyReceiptsInTransaction(tx: Prisma.TransactionClient, actor: IncidentActor,
+  incidentId: string, checkedAt: string) {
+  await scope(tx, actor, incidentId, false);
+  const incidentReference = reference(actor.organizationId, incidentId);
+  const rows = await tx.auditEvent.findMany({ where: { organizationId: actor.organizationId, resourceType,
+    action, resourceId: incidentReference }, take: MAX_HISTORY + 1,
+    orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+    select: { id: true, metadata: true, actorUserId: true, occurredAt: true } });
+  const trust = loadAssuranceTrustStore(actor.organizationId);
+  const actorIds = [...new Set(rows.flatMap(row => row.actorUserId ? [row.actorUserId] : []))];
+  const active = new Set((await tx.membership.findMany({ where: { organizationId: actor.organizationId,
+    userId: { in: actorIds }, role: { in: ["OWNER", "ADMIN"] } }, select: { userId: true } })).map(x => x.userId));
+  const receipts = rows.slice(0, MAX_HISTORY).map(row => {
+    const receipt = receiptFromMetadata(row.metadata, { organizationId: actor.organizationId,
+      incidentReference, actorUserId: row.actorUserId, occurredAt: row.occurredAt });
+    if (row.id !== assuranceHash([resourceType, incidentReference, receipt.attemptId]))
+      return fail("ASSURANCE_IMPORT_RECEIPT_CORRUPT");
+    return { receipt, importerActive: row.actorUserId !== null && active.has(row.actorUserId),
+      trustCurrent: receiptTrustCurrent(receipt, actor.organizationId, trust, checkedAt) };
+  });
+  return { receipts, truncated: rows.length > MAX_HISTORY };
 }
