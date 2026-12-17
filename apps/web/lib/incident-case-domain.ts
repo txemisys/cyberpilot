@@ -255,6 +255,8 @@ export function applyIncidentCommand(s: IncidentSnapshot, c: IncidentMutation): 
     const progress = next.steps.find(x => x.stepId === c.stepId);
     const spec = book.steps.find(x => x.id === c.stepId);
     if (!progress || !spec) return rejected(s, "INCIDENT_STEP_UNKNOWN");
+    if (progress.status === "VERIFIED" && c.kind !== "STEP_RESET")
+      return rejected(s, "INCIDENT_VERIFIED_STEP_IMMUTABLE");
     if (c.kind === "ATTACH_EVIDENCE") {
       const e = c.evidence;
       if (!e || e.stepId !== progress.stepId || next.evidence.some(x => x.id === e.id) ||
@@ -274,7 +276,6 @@ export function applyIncidentCommand(s: IncidentSnapshot, c: IncidentMutation): 
         return rejected(s, "INCIDENT_STEP_NOT_STARTABLE");
       progress.status = "IN_PROGRESS";
     } else if (c.kind === "STEP_BLOCK") {
-      if (progress.status === "VERIFIED") return rejected(s, "INCIDENT_VERIFIED_STEP_IMMUTABLE");
       progress.status = "BLOCKED"; progress.note = reason ?? null;
     } else if (c.kind === "STEP_REPORT") {
       if (!["IN_PROGRESS", "BLOCKED"].includes(progress.status))

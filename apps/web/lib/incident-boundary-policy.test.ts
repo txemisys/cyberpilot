@@ -22,7 +22,7 @@ function command(s: IncidentSnapshot, kind: IncidentMutation["kind"], extra: Par
 }
 function decision(s: IncidentSnapshot, actor: BoundaryActor, operation: IncidentAccessOperation,
   cmd?: IncidentBoundaryCommand, currentApprovers: BoundaryActor[] = [], membership: BoundaryActor | null = actor) {
-  return evaluateIncidentBoundary({ snapshot: s, actor, membership, operation, command: cmd,
+  return evaluateIncidentBoundary({ snapshot: s, actor, membership, operation, ...(cmd ? { command: cmd } : {}),
     currentApprovers, checkedAt: later });
 }
 function apply(s: IncidentSnapshot, actor: BoundaryActor, cmd: IncidentBoundaryCommand, time = at) {
@@ -89,6 +89,22 @@ describe("incident boundary provenance", () => {
     expect(incidentDigest(s)).toBe(before);
     expect(decision(s, reviewer, "RECORD_APPROVAL", approve(s, reviewer)).code)
       .toBe("INCIDENT_POLICY_STEP_PROVENANCE_REQUIRED");
+  });
+  it("requires explicit reset before attaching evidence to a verified step", () => {
+    const s = sample();
+    const step = s.steps.find(x => x.stepId === stepId)!;
+    step.status = "VERIFIED";
+    step.verifiedById = reviewer.userId;
+    step.provenance = { complete: true, contributors: [operator.userId], lastOperationalAt: initial };
+    const result = applyIncidentCommand(s, { ...command(s, "ATTACH_EVIDENCE"),
+      organizationId: org, actorUserId: operator.userId, role: operator.role, at,
+      evidence: { id: "evidence-test", stepId, source: "mdm-readback", sourceReference: "reference-test",
+        recordedAt: at, observedAt: null, verdict: "DECLARED", summary: "New declaration",
+        independent: false, providerOperation: false },
+    });
+    expect(result.code).toBe("INCIDENT_VERIFIED_STEP_IMMUTABLE");
+    expect(result.snapshot.revision).toBe(s.revision);
+    expect(result.event).toBe(null);
   });
   it("denies auditor exports and member operations outside ownership", () => {
     const s = sample();

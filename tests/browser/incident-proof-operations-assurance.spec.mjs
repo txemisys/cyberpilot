@@ -209,5 +209,16 @@ test("provider proof register, unified operations and unsigned assurance export"
       data: { operation: "WIPE" },
     });
     expect(mutationAttempt.status()).toBe(405);
+    const commandUrl = api + "/guided-incidents";
+    const invalid = await page.request.post(commandUrl, { data: {
+      operation: "UPDATE", incidentId: incident.id, expectedRevision: incident.revision,
+      kind: "COMMENT", reason: { injected: true },
+    } });
+    expect(invalid.status()).toBe(400);
+    expect((await invalid.json()).code).toBe("INCIDENT_REASON_INVALID");
+    const afterInvalid = await page.request.get(commandUrl);
+    const current = (await afterInvalid.json()).data.cases.find(x => x.id === incident.id);
+    expect(current.revision).toBe(incident.revision);
+
   });
 
